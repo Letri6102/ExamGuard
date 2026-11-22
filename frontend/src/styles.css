@@ -47,6 +47,8 @@ header.top {
   background: var(--surface); border-bottom: 1px solid var(--line);
 }
 header.top h1 { font-size: 17px; margin: 0; }
+header.top h1 a.home-link { color: inherit; text-decoration: none; }
+header.top h1 a.home-link:hover { color: var(--brand); }
 header.top nav { display: flex; gap: 14px; margin-left: auto; flex-wrap: wrap; }
 header.top nav a { text-decoration: none; color: var(--muted); font-size: 14px; }
 header.top nav a.active { color: var(--brand); font-weight: 600; }

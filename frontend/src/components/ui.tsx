@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import { auth } from "../api";
 
 export type Staff = { id: number; username: string; role: "admin" | "proctor"; full_name: string };
@@ -21,7 +21,7 @@ export function StaffHeader() {
   );
   return (
     <header className="top">
-      <h1>ExamGuard</h1>
+      <h1><Link to="/" className="home-link" title="Về trang chủ">ExamGuard</Link></h1>
       <nav>
         {link("/proctor", "Theo dõi")}
         {link("/proctor/review", "Rà soát")}
