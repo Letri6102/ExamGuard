@@ -368,119 +368,530 @@ def check_onnx_parity(model, path: str, xs: np.ndarray, atol: float = 1e-4) -> f
 def ks_window(kind: str, rng, ks_bona=None, ks_copy=None) -> np.ndarray:
     pool = ks_bona if kind == "bona" else ks_copy
     if pool is not None and len(pool):
-        return pool[rng.integers(len(pool))]
+        return np.array(pool[rng.integers(len(pool))], np.float32)
     # mô phỏng: [keys, dwell_rel, dwell_cv, flight_rel, flight_cv, burst, pause, backspace, compositions, cps]
+    # hai phân bố cố ý chồng lấn: người gõ nhanh, thẳng mạch trông giống người chép
     if kind == "bona":
-        k = rng.poisson(8)
-        return np.array([k, rng.normal(1, .12), rng.uniform(.3, .7), rng.normal(1, .25), rng.uniform(.6, 1.4),
-                         rng.uniform(.1, .4), rng.uniform(0, .15), rng.uniform(.03, .15), rng.poisson(1), k / 2], np.float32)
-    k = rng.poisson(14)
-    return np.array([k, rng.normal(.95, .08), rng.uniform(.2, .4), rng.normal(.8, .1), rng.uniform(.3, .7),
-                     rng.uniform(.4, .8), rng.uniform(0, .03), rng.uniform(0, .03), rng.poisson(1), k / 2], np.float32)
+        k = rng.poisson(16 if rng.random() < .15 else 8)
+        return np.array([k, rng.normal(1, .12), rng.uniform(.2, .7), rng.normal(1, .25), rng.uniform(.35, 1.4),
+                         rng.uniform(.1, .7), max(0, rng.uniform(-.05, .15)), max(0, rng.uniform(-.03, .15)), 0, k / 2], np.float32)
+    k = rng.poisson(13)
+    return np.array([k, rng.normal(.95, .12), rng.uniform(.2, .55), rng.normal(.85, .18), rng.uniform(.3, 1.0),
+                     rng.uniform(.25, .8), max(0, rng.uniform(-.05, .08)), max(0, rng.uniform(-.03, .08)), 0, k / 2], np.float32)
 
 
-EPISODES = ["tab_lookup", "phone", "second_person", "whisper", "paste", "second_screen", "llm_transcribe"]
+EPISODES = ["tab_lookup", "phone", "second_person", "whisper", "paste", "second_screen", "llm_transcribe",
+            "screenshot", "copy_question", "impostor", "headphone", "notes", "split_screen"]
+# Hành vi vô hại trông giống gian lận (nhãn 0): số lần trung bình trong 15 phút
+DISTRACTORS = {"notification": 1.5, "short_away": .15, "fs_exit": .3, "passerby": .08, "noise_speech": .8, "look_down": 1.5,
+               "look_aside": 1.0, "scratch_paper": .25, "phone_like": .1, "headphone_like": .15, "screen_like": .15,
+               "person_like": .08, "paste_slip": .15, "drop_slip": .07, "shortcut_slip": .15, "right_click": .15,
+               "monitor_change": .06, "window_resize": .1}
+OBJECT_COLS = ["obj_phone", "obj_book", "obj_headphone", "obj_person_extra", "obj_screen"]
+
+
+def to_model_inputs(V: np.ndarray, M: np.ndarray) -> np.ndarray:
+    """model_input cho cả phiên: V [T,F] giá trị thô, M [T,số phương thức] mask."""
+    widths = [MOD_SLICES[m].stop - MOD_SLICES[m].start for m in MODALITIES]
+    X = np.clip(V / SCALES, -5, 5) * np.repeat(M, widths, axis=1)
+    return np.concatenate([X, M], axis=1).astype(np.float32)
 
 
 def synth_session(sid: int, T: int, cheat: bool, tier: str, rng, ks_bona=None, ks_copy=None) -> dict:
-    """Một phiên thi tổng hợp: nền bình thường có nhiễu thực tế + 1–3 đoạn gian lận nếu cheat."""
+    """Một phiên tổng hợp: nền bình thường + hành vi vô hại dễ nhầm + (nếu cheat) 1–3 đoạn gian lận.
+
+    Chỉ để BỔ TRỢ huấn luyện các hành vi OEP không có, không dùng làm bằng chứng hiệu quả. Quy ước:
+    - không đặc trưng nào chỉ khác 0 ở cửa sổ gian lận;
+    - hành vi gian lận không phải lúc nào cũng lộ tín hiệu;
+    - giá trị nằm trong miền mà trình duyệt / server thật tạo ra được.
+    """
     FI = {n: i for i, n in enumerate(FEATURES)}
-    ks = lambda kind: ks_window(kind, rng, ks_bona, ks_copy)  # noqa: E731
     V = np.zeros((T, len(FEATURES)), np.float32)
     y = np.zeros(T, np.int64)
-    f = lambda name: FI[name]  # noqa: E731
-    # --- nền bình thường
-    miss_p = {"low": .12, "mid": .04, "high": .02}[tier]
-    present = rng.random(T) > miss_p
-    V[:, f("face_count_mean")] = present
-    V[:, f("face_count_max")] = present
-    V[:, f("face_missing_ratio")] = ~present
-    V[:, f("yaw_mean")] = rng.normal(0, 8, T) * present
-    V[:, f("yaw_std")] = np.abs(rng.normal(3, 2, T)) * present
-    V[:, f("pitch_mean")] = rng.normal(5, 6, T) * present
-    V[:, f("pitch_std")] = np.abs(rng.normal(2, 1.5, T)) * present
-    glance = rng.random(T) < .02
-    V[glance, f("yaw_mean")] = rng.choice([-1, 1], glance.sum()) * rng.uniform(30, 50, glance.sum())
-    V[:, f("head_away_ratio")] = (np.abs(V[:, f("yaw_mean")]) > 30).astype(np.float32)
-    V[:, f("box_shift")] = np.abs(rng.normal(.01, .01, T))
-    V[:, f("face_size")] = rng.uniform(.06, .14) * present
-    V[:, f("face_conf")] = rng.uniform(.8, .97, T) * present
-    V[:, f("id_score")] = rng.uniform(.55, .8)
-    V[:, f("obj_age")] = rng.uniform(0, 10, T)
-    cough = rng.random(T) < .01
-    V[:, f("speech_ratio")] = cough * rng.uniform(.1, .3, T)
-    V[:, f("speech_segments")] = cough
-    V[:, f("audio_energy")] = rng.uniform(.05, .2, T) + cough * .3
-    notif = rng.random(T) < .004  # thông báo hệ thống làm mất focus ngắn
-    V[notif, f("blur_sec")] = rng.uniform(.3, 1.5, notif.sum())
+    t_all = np.arange(T)
+    # --- trạng thái ẩn; được chuyển thành đặc trưng ở cuối hàm
+    n_samples = np.where(rng.random(T) < {"low": .67, "mid": .1, "high": .02}[tier], 1, 2)  # số mẫu mặt mỗi cửa sổ
+    faces = (rng.random((T, 2)) > {"low": .10, "mid": .04, "high": .02}[tier]).astype(int)
+    yaw = rng.normal(rng.normal(0, 6), 7, (T, 2))
+    pitch = rng.normal(rng.normal(5, 5), 6, (T, 2))
+    objs = np.clip(rng.exponential(.025, (T, len(OBJECT_COLS))), 0, .3)  # YOLO hiếm khi cho đúng 0
+    objs[:, OBJECT_COLS.index("obj_person_extra")] = 0                   # trừ người thứ hai: chỉ có khi > 0,25 sau NMS
+    speech = np.where(rng.random(T) < .015, rng.uniform(.05, .4, T), 0)
+    energy = rng.normal(rng.uniform(.05, .2), .03, T)
+    impostor = np.zeros(T, bool)
+    copying = np.zeros(T, bool)
     typing = rng.random(T) < .35
-    for t in np.where(typing)[0]:
-        V[t, MOD_SLICES["keystroke"]] = ks("bona")
-    V[:, f("question_switches")] = rng.random(T) < .03
-    V[:, f("answer_changes")] = rng.random(T) < .05
-    V[:, f("time_on_question")] = rng.uniform(0, 120, T)
-    V[:, f("progress")] = np.linspace(0, 1, T)
-    V[:, f("time_vs_expected")] = np.where(rng.random(T) < .05, rng.normal(0, 1, T), 0)
-    lag = {"low": 120, "mid": 40, "high": 15}[tier]
-    V[:, f("lag_ms")] = np.abs(rng.normal(lag, lag / 2, T))
-    off = rng.random(T) < .003
-    V[:, f("offline")] = off
-    V[:, f("monitor_load")] = {"low": .12, "mid": .05, "high": .02}[tier]
-    # --- phương thức có/không theo phiên
-    masks = {"face": 1, "identity": int(rng.random() < .8), "object": int(rng.random() < .7), "audio": int(rng.random() < .85),
-             "browser": 1, "keystroke": 1, "answer": 1, "system": 1}
+    returned = np.zeros(T, bool)
+    fast = np.zeros(T, bool)
+
+    def span(lo, hi):
+        L = min(int(rng.integers(lo, hi + 1)), max(1, T // 2))
+        a = int(rng.integers(min(5, T - L), T - L + 1))
+        return slice(a, a + L)
+
+    def add(name, at, value):
+        V[at, FI[name]] = np.maximum(V[at, FI[name]], value)
+
+    def look(sl, axis, lo=22, hi=48, p=.85):
+        arr = yaw if axis == "yaw" else pitch
+        L = sl.stop - sl.start
+        on = rng.random((L, 2)) < p
+        sign = rng.choice([-1, 1]) if axis == "yaw" else 1
+        arr[sl] = np.where(on, sign * rng.uniform(lo, hi) + rng.normal(0, 5, (L, 2)), arr[sl])
+
+    def see(group, sl, lo, hi, p=.7):
+        L = sl.stop - sl.start
+        j = OBJECT_COLS.index(group)
+        objs[sl, j] = np.maximum(objs[sl, j], rng.uniform(lo, hi, L) * (rng.random(L) < p))
+
+    def talk(sl, lo, hi, p=.8):
+        L = sl.stop - sl.start
+        r = rng.uniform(lo, hi, L) * (rng.random(L) < p)
+        speech[sl] = np.maximum(speech[sl], r)
+        energy[sl] += r * .3
+
+    def away(sl, hidden: bool):
+        add("hidden_sec" if hidden else "blur_sec", sl, 2.0)
+        V[sl.start, FI["hidden_sec" if hidden else "blur_sec"]] = rng.uniform(.3, 2.0)
+        back = min(sl.stop, T - 1)
+        add("tab_switches", sl.start if hidden else back, 1)  # ẩn tab đếm lúc rời, mất focus đếm lúc quay lại
+        returned[back:back + 5] = True
+
+    def leave_fullscreen(sl):
+        add("fullscreen_exits", sl.start, 1)
+        add("not_fullscreen_sec", sl, 2.0)
+
+    # --- nền và hành vi vô hại
+    if rng.random() < .04:
+        V[:, FI["not_fullscreen_sec"]] = 2            # trình duyệt không cho toàn màn hình
+    if rng.random() < .025:
+        V[:, FI["screen_extended"]] = 1               # quên rút màn hình ngoài
+    if rng.random() < .03:
+        V[:, FI["window_small"]] = 1
+    if rng.random() < .03:
+        see("obj_screen", slice(0, T), .3, .75, .5)   # tivi ở phía sau
+    for kind, rate in DISTRACTORS.items():
+        for _ in range(rng.poisson(rate * T / 450)):
+            if kind == "notification":
+                w = span(1, 2)
+                d = rng.uniform(.3, 1.8)
+                add("blur_sec", w.start, d)
+                if d >= 1:
+                    add("tab_switches", w.start, 1)
+                    returned[w.start:w.start + 5] = True
+            elif kind == "short_away":
+                away(span(1, 8), rng.random() < .5)
+            elif kind == "fs_exit":
+                leave_fullscreen(span(1, 15))
+            elif kind == "passerby":
+                w = span(1, 6)
+                faces[w] = np.maximum(faces[w], 1 + (rng.random((w.stop - w.start, 2)) < .6))
+                see("obj_person_extra", w, .3, .85, .5)
+            elif kind == "noise_speech":
+                talk(span(1, 12), .1, .65)
+            elif kind == "look_down":
+                look(span(1, 15), "pitch")
+            elif kind == "look_aside":
+                look(span(1, 8), "yaw")
+            elif kind == "scratch_paper":
+                w = span(5, 40)
+                see("obj_book", w, .2, .8, .6)
+                look(w, "pitch", p=.4)
+            elif kind == "phone_like":
+                see("obj_phone", span(1, 15), .25, .68, .6)
+            elif kind == "headphone_like":
+                see("obj_headphone", span(5, 80), .25, .8, .6)
+            elif kind == "screen_like":
+                see("obj_screen", span(3, 30), .25, .8, .6)
+            elif kind == "person_like":
+                see("obj_person_extra", span(2, 20), .26, .7, .6)
+            elif kind == "paste_slip":
+                add("paste_attempts", span(1, 1), 1)
+            elif kind == "drop_slip":
+                add("drop_attempts", span(1, 1), 1)
+            elif kind == "shortcut_slip":
+                add("copy_attempts", span(1, 1), 1)   # gồm cả nhận nhầm phím chụp màn hình
+            elif kind == "right_click":
+                add("contextmenu", span(1, 1), 1)
+            elif kind == "monitor_change":
+                w = span(5, 40)
+                add("screen_changes", w.start, 1)
+                add("screen_extended", w, 1)
+            elif kind == "window_resize":
+                w = span(2, 20)
+                add("window_small", w, 1)
+                leave_fullscreen(w)
+
     # --- đoạn gian lận
     kinds = []
     if cheat:
-        for _ in range(rng.integers(1, 4)):
+        for _ in range(rng.choice([1, 2, 3], p=[.6, .25, .15])):
             kind = EPISODES[rng.integers(len(EPISODES))]
-            L = int(rng.integers(5, 45))
-            s0 = int(rng.integers(10, max(11, T - L - 1)))
-            sl = slice(s0, s0 + L)
-            y[sl] = 1
             kinds.append(kind)
+            w = span(3, 45)
             if kind == "tab_lookup":
-                V[sl, f("hidden_sec")] = 2.0
-                V[sl, f("tab_switches")] = 0
-                V[s0, f("tab_switches")] = 1
-                V[sl, f("face_count_mean")] = 1
-                after = slice(s0 + L, min(T, s0 + L + 5))
-                V[after, f("chars_after_return")] = rng.uniform(20, 80)
-                for t in range(after.start, after.stop):
-                    V[t, MOD_SLICES["keystroke"]] = ks("copy")
+                away(w, rng.random() < .6)
+                if rng.random() < .25:
+                    leave_fullscreen(w)
+                after = slice(w.stop, min(T, w.stop + int(rng.integers(0, 8))))
+                typing[after] = copying[after] = True
                 y[after] = 1
             elif kind == "phone":
-                V[sl, f("pitch_mean")] = rng.uniform(25, 45)
-                V[sl, f("head_away_ratio")] = 1
-                V[sl, f("obj_phone")] = rng.uniform(.4, .9, L) * (rng.random(L) < .6)
+                if rng.random() < .85:
+                    look(w, "pitch", p=.7)
+                if rng.random() < .7:
+                    see("obj_phone", w, .25, .95, .6)
+                if rng.random() < .2:
+                    talk(w, .15, .7)
             elif kind == "second_person":
-                V[sl, f("face_count_max")] = (rng.random(L) < .5) + 1
-                V[sl, f("obj_person_extra")] = rng.uniform(.3, .9, L) * (rng.random(L) < .6)
-                V[sl, f("speech_ratio")] = rng.uniform(.2, .7, L)
-                V[sl, f("speech_segments")] = rng.integers(1, 3, L)
+                if rng.random() < .65:
+                    faces[w] = np.maximum(faces[w], 1 + (rng.random((w.stop - w.start, 2)) < .5))
+                if rng.random() < .7:
+                    see("obj_person_extra", w, .3, .95, .6)
+                if rng.random() < .7:
+                    talk(w, .15, .8)
             elif kind == "whisper":
-                V[sl, f("speech_ratio")] = rng.uniform(.1, .5, L)
-                V[sl, f("audio_energy")] = rng.uniform(.15, .35, L)
+                talk(w, .05, .6, .7)
+                if rng.random() < .3:
+                    look(w, "yaw", p=.5)
             elif kind == "paste":
-                V[s0, f("paste_attempts")] = rng.integers(1, 3)
-                y[sl] = 0
-                y[s0:s0 + 3] = 1
+                w = slice(w.start, min(T, w.start + 3))
+                add("drop_attempts" if rng.random() < .2 else "paste_attempts", w.start, rng.integers(1, 3))
             elif kind == "second_screen":
-                V[sl, f("screen_extended")] = 1
-                V[sl, f("yaw_mean")] = rng.choice([-1, 1]) * rng.uniform(30, 55, L)
-                V[sl, f("head_away_ratio")] = 1
-                V[sl, f("obj_screen")] = rng.uniform(.3, .8, L) * (rng.random(L) < .4)
+                if rng.random() < .6:
+                    add("screen_extended", w, 1)
+                    if rng.random() < .5:
+                        add("screen_changes", w.start, 1)
+                if rng.random() < .85:
+                    look(w, "yaw", p=.7)
+                if rng.random() < .4:
+                    see("obj_screen", w, .25, .9, .5)
             elif kind == "llm_transcribe":
-                for t in range(sl.start, sl.stop):
-                    V[t, MOD_SLICES["keystroke"]] = ks("copy")
-                V[sl, f("time_vs_expected")] = rng.uniform(-4, -2)
-    X = np.stack([model_input(dict(zip(FEATURES, row)), masks) for row in V])
-    return {"id": f"syn:{sid}", "X": X, "y": y, "tier": tier, "source": "synthetic", "kinds": kinds}
+                typing[w] = rng.random(w.stop - w.start) < .85
+                copying[w] = True
+                if rng.random() < .5:
+                    look(w, str(rng.choice(["yaw", "pitch"])), p=.3)
+                fast[w.stop - 1] = rng.random() < .7
+            elif kind == "screenshot":
+                w = slice(w.start, min(T, w.start + 3))
+                if rng.random() < .9:                 # ứng dụng chụp ngoài thì trang web không thấy
+                    add("copy_attempts", w.start, 1)
+                if rng.random() < .4:
+                    add("blur_sec", w.start, rng.uniform(.5, 2))
+            elif kind == "copy_question":
+                w = slice(w.start, min(T, w.start + int(rng.integers(3, 15))))
+                add("copy_attempts", w.start, rng.integers(1, 4))
+                if rng.random() < .3:
+                    add("contextmenu", w.start, 1)
+                if rng.random() < .5 and w.stop - w.start > 1:
+                    away(slice(w.start + 1, w.stop), rng.random() < .6)
+            elif kind == "impostor":
+                w = span(60, 250)                     # thấy được chỉ khi có một lần xác thực lại rơi vào đoạn này
+                impostor[w] = True
+            elif kind == "headphone":
+                w = span(15, 120)
+                if rng.random() < .8:
+                    see("obj_headphone", w, .25, .95, .65)
+                if rng.random() < .5:
+                    talk(w, .05, .5, .3)
+            elif kind == "notes":
+                if rng.random() < .85:
+                    look(w, "pitch", p=.6)
+                if rng.random() < .7:
+                    see("obj_book", w, .25, .9, .6)
+            elif kind == "split_screen":
+                leave_fullscreen(w)
+                if rng.random() < .8:
+                    add("window_small", w, 1)
+                if rng.random() < .5:
+                    away(slice(w.start, w.start + max(1, (w.stop - w.start) // 3)), False)
+            y[w] = 1
 
+    # --- khuôn mặt: cùng công thức face_window
+    two = n_samples == 2
+    present = faces > 0
+    present[:, 1] &= two
+    np_s = np.maximum(present.sum(1), 1)
+    both = present.all(1)
+    off = ((np.abs(yaw) > 30) | (np.abs(pitch) > 25)) & present
+    seen = present.any(1)
+    face = {
+        "face_count_mean": (faces[:, 0] + faces[:, 1] * two) / n_samples,
+        "face_count_max": np.maximum(faces[:, 0], faces[:, 1] * two),
+        "face_missing_ratio": (n_samples - present.sum(1)) / n_samples,
+        "yaw_mean": np.clip((yaw * present).sum(1) / np_s, -90, 90), "yaw_std": np.abs(yaw[:, 0] - yaw[:, 1]) / math.sqrt(2) * both,
+        "pitch_mean": np.clip((pitch * present).sum(1) / np_s, -60, 60),
+        "pitch_std": np.abs(pitch[:, 0] - pitch[:, 1]) / math.sqrt(2) * both,
+        "head_away_ratio": off.sum(1) / np_s,
+        "box_shift": np.abs(rng.normal(.01, .012, T)) * both,
+        "face_size": rng.normal(rng.uniform(.05, .16), .006, T) * seen,
+        "face_conf": rng.uniform(.65, .98, T) * seen,
+    }
+    for name, val in face.items():
+        V[:, FI[name]] = val
 
+    # --- danh tính: chỉ đổi ở các lần xác thực lại (lần đầu 20–40 giây, sau đó 60–180 giây)
+    id_mask = np.zeros(T)
+    if rng.random() < .8:
+        base = rng.uniform(.5, .82)
+        k = int(rng.integers(10, 21))
+        while k < T:
+            if faces[k, 0] == 1:                      # cần đúng một khuôn mặt
+                bad = rng.random() < (.85 if impostor[k] else .006)
+                V[k, FI["id_checked"]] = 1
+                V[k:, FI["id_score"]] = rng.uniform(.05, .45) if bad else np.clip(base + rng.normal(0, .05), .3, .95)
+                V[k:, FI["id_mismatch"]] = float(bad)
+                id_mask[k:] = 1
+                k += int(rng.integers(30, 91))
+            else:
+                k += 8
+
+    # --- vật thể: khung mẫu mỗi 5–10 giây, server giữ kết quả 15 giây
+    obj_mask = np.zeros(T)
+    if rng.random() < .7:
+        frame_at = np.cumsum(rng.integers(3, 6, T // 3 + 2))
+        last = np.searchsorted(frame_at, t_all, side="right") - 1
+        src = frame_at[np.maximum(last, 0)]
+        age = np.where(last >= 0, np.minimum((t_all - src) * WINDOW_S + rng.uniform(0, 1.5, T), 30), 30)
+        held = (last >= 0) & (age <= 15)
+        for j, g in enumerate(OBJECT_COLS):
+            V[held, FI[g]] = objs[src[held], j]
+        V[:, FI["obj_age"]] = age
+        obj_mask = (age < 30).astype(float)
+
+    # --- âm thanh (20 khung 100 ms mỗi cửa sổ)
+    V[:, FI["speech_ratio"]] = np.round(np.clip(speech, 0, 1) * 20) / 20
+    V[:, FI["speech_segments"]] = (V[:, FI["speech_ratio"]] > 0) * rng.integers(1, 4, T)
+    V[:, FI["audio_energy"]] = np.clip(energy, 0, 1)
+
+    # --- nhịp gõ
+    ime = rng.random() < .5
+    for t in np.where(typing)[0]:
+        ks = ks_window("copy" if copying[t] and rng.random() < .8 else "bona", rng, ks_bona, ks_copy)
+        V[t, MOD_SLICES["keystroke"]] = ks
+        if ime:
+            V[t, FI["compositions"]] = rng.poisson(1.2)
+        if returned[t]:
+            V[t, FI["chars_after_return"]] = round(float(ks[-1]) * WINDOW_S)
+
+    # --- bài làm: time_vs_expected chỉ khác 0 đúng cửa sổ vừa lưu câu trả lời; miền thật là [-2, 5]
+    since = np.zeros(T)
+    last_q = 0
+    k = int(rng.integers(3, 50))
+    while k < T:
+        V[k, FI["question_switches"]] = 1
+        since[last_q:k] = t_all[:k - last_q] * WINDOW_S
+        if k and rng.random() < .85:
+            fast[k - 1] |= rng.random() < .06         # câu dễ, làm nhanh thật
+            V[k - 1, FI["answer_changes"]] = 1
+            V[k - 1, FI["time_vs_expected"]] = rng.uniform(-2, -1.2) if fast[k - 1] else np.clip(rng.normal(-.2, .9), -2, 5)
+        last_q = k
+        k += int(rng.integers(8, 70))
+    since[last_q:] = t_all[:T - last_q] * WINDOW_S
+    for t in np.where(fast)[0]:
+        if not V[t, FI["answer_changes"]]:
+            V[t, FI["answer_changes"]] = 1
+            V[t, FI["time_vs_expected"]] = rng.uniform(-2, -1.2)
+    V[:, FI["time_on_question"]] = since
+    V[:, FI["progress"]] = np.floor(np.linspace(0, rng.uniform(.6, 1), T) * 12) / 12
+
+    # --- hệ thống
+    lag = {"low": 120, "mid": 40, "high": 15}[tier]
+    V[:, FI["lag_ms"]] = np.abs(rng.normal(lag, lag / 2, T))
+    V[:, FI["offline"]] = rng.random(T) < .003
+    V[:, FI["monitor_load"]] = np.abs(rng.normal({"low": .12, "mid": .05, "high": .02}[tier], .015, T))
+
+    M = np.ones((T, len(MODALITIES)), np.float32)
+    M[:, MODALITIES.index("identity")] = id_mask
+    M[:, MODALITIES.index("object")] = obj_mask
+    M[:, MODALITIES.index("audio")] = float(rng.random() < .85)
+    return {"id": f"syn:{sid}", "X": to_model_inputs(V, M), "y": y, "tier": tier, "source": "synthetic", "kinds": kinds}
 
 
 def make_synthetic_sessions(n: int, T: int, rng, cheat_rate: float = 0.5, tiers=("low", "mid", "high"),
                             tier_p=(0.3, 0.5, 0.2), ks_bona=None, ks_copy=None) -> list[dict]:
     return [synth_session(i, T, cheat=rng.random() < cheat_rate, tier=rng.choice(list(tiers), p=list(tier_p)), rng=rng,
                           ks_bona=ks_bona, ks_copy=ks_copy) for i in range(n)]
+
+
+def with_benign_background(X: np.ndarray, rng, ks_bona=None) -> np.ndarray:
+    """Ghép nền trình duyệt / gõ phím / bài làm / hệ thống VÔ HẠI cho phiên OEP (vốn chỉ có mặt, vật thể, âm thanh),
+    để mask giống phiên thi thật và không lộ nguồn dữ liệu. Không đụng tới ba phương thức gốc của OEP."""
+    out = synth_session(0, len(X), False, "mid", rng, ks_bona=ks_bona)["X"].copy()
+    for m in ("face", "object", "audio"):
+        k = len(FEATURES) + MODALITIES.index(m)
+        out[:, MOD_SLICES[m]] = X[:, MOD_SLICES[m]]
+        out[:, k] = X[:, k]
+    return out
+
+
+# ----------------------------------------------------------------------------- YOLO (khớp backend/app/services/vision.py)
+YOLO_GROUPS = {
+    "obj_phone": ["cell phone", "phone", "mobile"],
+    "obj_book": ["book", "paper", "notebook"],
+    "obj_headphone": ["headphone", "headphones", "earphone", "earbuds", "headset"],
+    "obj_person_extra": ["person"],
+    "obj_screen": ["laptop", "tv", "monitor", "screen", "tablet"],
+}
+
+
+def nms(boxes: np.ndarray, scores: np.ndarray, iou: float = 0.5) -> list[int]:
+    order = np.argsort(-scores)
+    keep = []
+    while order.size:
+        i = order[0]
+        keep.append(int(i))
+        rest = order[1:]
+        if not rest.size:
+            break
+        x1, y1 = np.maximum(boxes[i, 0], boxes[rest, 0]), np.maximum(boxes[i, 1], boxes[rest, 1])
+        x2, y2 = np.minimum(boxes[i, 2], boxes[rest, 2]), np.minimum(boxes[i, 3], boxes[rest, 3])
+        inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
+        area = lambda b: (b[..., 2] - b[..., 0]) * (b[..., 3] - b[..., 1])  # noqa: E731
+        order = rest[inter / (area(boxes[i]) + area(boxes[rest]) - inter + 1e-9) < iou]
+    return keep
+
+
+def yolo_summarize(o: np.ndarray, names: dict[int, str]) -> dict[str, float]:
+    """Đầu ra thô một ảnh [4+nc, N] -> xác suất theo nhóm. Người thứ hai: phải NMS, nếu không một người thành nhiều người."""
+    rows = 4 + len(names)
+    if o.shape[0] != rows and o.shape[1] == rows:
+        o = o.T
+    boxes, cls = o[:4].T, o[4:]
+    res = {}
+    for g, labels in YOLO_GROUPS.items():
+        ids = [i for i, n in names.items() if n in labels]
+        if not ids:
+            continue
+        if g != "obj_person_extra":
+            res[g] = float(cls[ids].max()) if cls.size else 0.0
+            continue
+        sc = cls[ids].max(axis=0)
+        m = sc > 0.25
+        res[g] = 0.0
+        if m.sum() >= 2:
+            b = boxes[m]
+            xyxy = np.stack([b[:, 0] - b[:, 2] / 2, b[:, 1] - b[:, 3] / 2, b[:, 0] + b[:, 2] / 2, b[:, 1] + b[:, 3] / 2], 1)
+            confs = sorted((float(sc[m][k]) for k in nms(xyxy, sc[m])), reverse=True)
+            if len(confs) > 1:
+                res[g] = confs[1]
+    return res
+
+
+def letterbox(img: np.ndarray, size: int) -> np.ndarray:
+    import cv2
+
+    h, w = img.shape[:2]
+    s = size / max(h, w)
+    nh, nw = int(round(h * s)), int(round(w * s))
+    canvas = np.full((size, size, 3), 114, np.uint8)
+    top, left = (size - nh) // 2, (size - nw) // 2
+    canvas[top:top + nh, left:left + nw] = cv2.resize(img, (nw, nh))
+    return canvas
+
+
+class YoloOnnx:
+    def __init__(self, path):
+        import ast
+
+        import onnxruntime as ort
+
+        self.sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        inp = self.sess.get_inputs()[0]
+        meta = self.sess.get_modelmeta().custom_metadata_map
+        self.input_name = inp.name
+        self.names = {int(k): str(v).lower() for k, v in ast.literal_eval(meta["names"]).items()}
+        self.size = int(inp.shape[2] if isinstance(inp.shape[2], int) else ast.literal_eval(meta.get("imgsz", "[640]"))[0])
+
+    def predict(self, bgr: np.ndarray) -> dict[str, float]:
+        x = letterbox(bgr, self.size)[..., ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
+        return yolo_summarize(np.asarray(self.sess.run(None, {self.input_name: x})[0][0]), self.names)
+
+
+def browser_frame(bgr: np.ndarray, boxes: list[tuple[float, float, float, float]], width: int = 320) -> np.ndarray:
+    """Giống blurredFrame (face.ts) rồi server giải mã: thu nhỏ 320 -> làm mờ mặt -> JPEG 0,7. boxes: x,y,w,h chuẩn hóa."""
+    import cv2
+
+    h0, w0 = bgr.shape[:2]
+    W, H = width, int(h0 / w0 * width + 0.5)
+    img = cv2.resize(bgr, (W, H))
+    for x, y, w, h in boxes:
+        cx, cy, bw, bh = (x + w / 2) * W, (y + h / 2) * H, w * W * 1.5, h * H * 1.7
+        x0, y0 = int(max(0, cx - bw / 2)), int(max(0, cy - bh / 2))
+        x1, y1 = int(min(W, x0 + bw)), int(min(H, y0 + bh))
+        if x1 > x0 and y1 > y0:
+            tiny = cv2.resize(img[y0:y1, x0:x1], (6, 8), interpolation=cv2.INTER_LINEAR)
+            img[y0:y1, x0:x1] = cv2.resize(tiny, (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
+    return cv2.imdecode(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1], cv2.IMREAD_COLOR)
+
+
+# ----------------------------------------------------------------------------- ghép mô hình với mức sàn luật
+FLAG_SCORE = 0.6        # ngưỡng cờ mặc định của server (60/100)
+MODEL_BELOW_CUT = 0.3   # dưới ngưỡng riêng của mô hình thì điểm mô hình không bao giờ tự gây cờ
+
+
+def calibrate_model(p: np.ndarray, cut: float) -> np.ndarray:
+    """Đưa xác suất mô hình (chưa hiệu chỉnh) về thang điểm luật. Khớp backend/app/services/risk.py."""
+    p = np.asarray(p, np.float64)
+    return np.where(p > cut, FLAG_SCORE + (1 - FLAG_SCORE) * (p - cut) / (1 - cut), MODEL_BELOW_CUT * p / cut)
+
+
+def hybrid_score(rule: np.ndarray, p: np.ndarray, cut: float) -> np.ndarray:
+    """Điểm server dùng: không bao giờ thấp hơn luật."""
+    return np.maximum(rule, calibrate_model(p, cut))
+
+
+def cut_at_fpr(neg: np.ndarray, fpr: float) -> float:
+    """Ngưỡng nhỏ nhất c sao cho tỉ lệ neg > c không vượt fpr."""
+    neg = np.sort(np.asarray(neg, np.float64))[::-1]
+    c = float(neg[min(int(np.floor(fpr * len(neg))), len(neg) - 1)]) if len(neg) else 0.5
+    return float(np.clip(c, 1e-6, 1 - 1e-7))
+
+
+def flag_threshold_at_fpr(clean_peaks: np.ndarray, fpr: float) -> float | None:
+    """Ngưỡng 0..100 (1 chữ số) để tỉ lệ phiên sạch có đỉnh >= ngưỡng không vượt fpr; None nếu không đạt được."""
+    s = np.sort(np.asarray(clean_peaks, np.float64))[::-1]
+    if not len(s):
+        return None
+    thr = (math.floor(s[min(int(np.floor(fpr * len(s))), len(s) - 1)] * 10) + 1) / 10   # luôn làm tròn LÊN
+    return max(thr, 100 * MODEL_BELOW_CUT) if thr <= 100 else None
+
+
+def bootstrap_ap_diff(y, a, b, group, n_boot: int = 1000, seed: int = 0) -> dict:
+    """AP(a) - AP(b) và khoảng tin cậy 95%, lấy mẫu lại theo NGƯỜI (các cửa sổ của một người không độc lập)."""
+    y = np.asarray(y).astype(np.float64)
+    g = np.unique(np.asarray(group), return_inverse=True)[1]
+    n = int(g.max()) + 1
+
+    def prep(s):
+        s = np.asarray(s, np.float64)
+        o = np.argsort(-s, kind="stable")
+        return o, np.r_[np.where(np.diff(s[o]))[0], len(s) - 1]  # điểm bằng nhau thì gộp làm một ngưỡng
+
+    def ap(p, w):
+        o, last = p
+        tp, total = np.cumsum((w * y)[o])[last], np.cumsum(w[o])[last]
+        if tp[-1] <= 0:
+            return np.nan
+        prec = np.divide(tp, total, out=np.zeros_like(tp), where=total > 0)
+        return float(np.sum(np.diff(tp, prepend=0.0) * prec) / tp[-1])
+
+    pa, pb = prep(a), prep(b)
+    one = np.ones(len(y))
+    rng = np.random.default_rng(seed)
+    d = []
+    for _ in range(n_boot):
+        w = np.bincount(rng.integers(0, n, n), minlength=n)[g].astype(np.float64)
+        d.append(ap(pa, w) - ap(pb, w))
+    lo, hi = np.nanpercentile(d, [2.5, 97.5])
+    return {"diff": round(ap(pa, one) - ap(pb, one), 4), "lo": round(float(lo), 4), "hi": round(float(hi), 4)}
+
+
+def set_onnx_metadata(path: str, meta: dict) -> None:
+    import onnx
+
+    m = onnx.load(path)
+    kept = {p.key: p.value for p in m.metadata_props}
+    kept.update({k: str(v) for k, v in meta.items()})
+    onnx.helper.set_model_props(m, kept)
+    onnx.save(m, path)

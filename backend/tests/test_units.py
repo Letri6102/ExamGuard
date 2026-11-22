@@ -13,7 +13,7 @@ from app.config import load_settings
 from app.services import collusion
 from app.services.bus import InMemoryBus, RedisBus
 from app.services.paper import _kendall, find_watermarks, render_text, safe_eval, sample_params
-from app.services.risk import FeatureSpec, FusionScorer, RuleScorer, update_risk
+from app.services.risk import FeatureSpec, FusionScorer, RuleScorer, calibrate_model, load_scorer, update_risk
 
 
 # ------------------------------------------------------------------ đề
@@ -142,7 +142,7 @@ def test_rules_respect_missing_modalities():
     assert x[sp.index["obj_phone"]] == pytest.approx(0.9)
 
 
-def make_fusion_onnx(path, dim, hidden=8, mods=8):
+def make_fusion_onnx(path, dim, hidden=8, mods=8, meta=None):
     rng = np.random.default_rng(0)
     w = rng.normal(0, 0.3, (dim, 1)).astype(np.float32)
     wh = rng.normal(0, 0.3, (dim, hidden)).astype(np.float32)
@@ -159,6 +159,7 @@ def make_fusion_onnx(path, dim, hidden=8, mods=8):
                           [helper.make_tensor_value_info(n, TensorProto.FLOAT, None) for n in ("prob", "h_out", "gates")], inits)
     m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 17)])
     m.ir_version = 9  # onnxruntime cũ chỉ đọc tới IR 11
+    helper.set_model_props(m, {"deploy_ok": "1", "model_cut": "0.001"} if meta is None else meta)
     onnx.save(m, path)
 
 
@@ -175,6 +176,39 @@ def test_fusion_scorer_streaming(tmp_path):
     make_fusion_onnx(str(bad), sp.dim + 3)
     with pytest.raises(ValueError):
         FusionScorer(bad, sp)
+
+
+def test_fusion_never_below_rules(tmp_path):
+    sp = spec()
+    p = tmp_path / "fusion.onnx"
+    make_fusion_onnx(str(p), sp.dim, meta={"deploy_ok": "1", "model_cut": "0.999999"})  # mô hình gần như không bao giờ kêu
+    fs, rules = FusionScorer(p, sp), RuleScorer()
+    rng = np.random.default_rng(0)
+    for _ in range(300):
+        v = dict(zip(sp.names, (rng.random(len(sp.names)) * sp.scales).tolist()))
+        masks = {m: int(rng.random() < 0.7) for m in sp.modalities}
+        score, reasons, _ = fs.score(v, masks, fs.init_state())
+        assert score >= rules.score(v, masks)[0]
+        assert "MODEL" not in [r["code"] for r in reasons]
+    v = {n: 0.0 for n in sp.names}
+    v["obj_phone"] = 0.9
+    assert update_risk(0, fs.score(v, {"object": 1}, fs.init_state())[0]) >= 60
+
+
+def test_fusion_calibration():
+    cut = 0.9
+    assert calibrate_model(0.9, cut) <= 0.3 + 1e-9 and calibrate_model(0.9001, cut) >= 0.6
+    assert calibrate_model(1.0, cut) == pytest.approx(1.0) and calibrate_model(float("nan"), cut) == 0.0
+
+
+@pytest.mark.parametrize("meta", [{}, {"deploy_ok": "0", "model_cut": "0.9"}, {"deploy_ok": "1"},
+                                  {"deploy_ok": "1", "model_cut": "1.5"},
+                                  {"deploy_ok": "1", "model_cut": "0.9", "features": "a,b"}])
+def test_unvalidated_fusion_falls_back_to_rules(tmp_path, meta):
+    sp = spec()
+    p = tmp_path / "fusion.onnx"
+    make_fusion_onnx(str(p), sp.dim, meta=meta)
+    assert isinstance(load_scorer(p, sp), RuleScorer)
 
 
 def make_yolo_onnx(path, names, n=6):

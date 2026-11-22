@@ -4,6 +4,8 @@ Hai bộ chấm:
   - RuleScorer: luật ngưỡng có giải thích (baseline trong bài báo, chạy khi chưa có mô hình).
   - FusionScorer: mô hình hợp nhất đa phương thức dạng streaming (GRU nhân quả) xuất ONNX từ
     notebooks/03_fusion_mil.ipynb. Mỗi phiên giữ trạng thái ẩn h; mỗi cửa sổ chạy 1 bước.
+    Điểm cửa sổ = max(điểm luật, điểm mô hình đã hiệu chỉnh): có mô hình cũng không bao giờ thấp hơn luật.
+    Chỉ nạp mô hình đã qua đánh giá trên OEP (metadata deploy_ok=1 và model_cut).
 
 Điểm phiên: risk_t = max(decay * risk_{t-1}, 100 * window_score) -> phản ứng nhanh với sự kiện mạnh,
 giảm dần khi bình thường. Gắn cờ khi risk >= ngưỡng theo hạng máy (C5: công bằng theo thiết bị).
@@ -18,6 +20,9 @@ from typing import Callable
 import numpy as np
 
 log = logging.getLogger("examguard.risk")
+
+FLAG_SCORE = 0.6        # ngưỡng cờ mặc định (60/100)
+MODEL_BELOW_CUT = 0.3   # dưới model_cut thì riêng mô hình không bao giờ gây cờ
 
 
 class FeatureSpec:
@@ -100,6 +105,15 @@ class RuleScorer:
         return 1 - p_clean, reasons
 
 
+def calibrate_model(p: float, cut: float) -> float:
+    """Đưa xác suất mô hình (chưa hiệu chỉnh) về thang điểm luật. Khớp notebooks/eg_common.py."""
+    if not np.isfinite(p):
+        return 0.0
+    if p > cut:
+        return FLAG_SCORE + (1 - FLAG_SCORE) * (p - cut) / (1 - cut)
+    return MODEL_BELOW_CUT * p / cut
+
+
 class FusionScorer:
     """ONNX: inputs x[1,D], h[1,H] -> prob[1,1], h_out[1,H], gates[1,M] (mức đóng góp từng phương thức)."""
     name = "fusion"
@@ -115,6 +129,14 @@ class FusionScorer:
         dim = ins["x"].shape[-1]
         if isinstance(dim, int) and dim != spec.dim:
             raise ValueError(f"Mô hình nhận {dim} chiều nhưng schema có {spec.dim}")
+        meta = self.sess.get_modelmeta().custom_metadata_map
+        if meta.get("deploy_ok") != "1":
+            raise ValueError("Mô hình chưa qua đánh giá triển khai (thiếu deploy_ok=1); chạy lại notebook 03")
+        self.cut = float(meta.get("model_cut", "nan"))
+        if not 0 < self.cut < 1:
+            raise ValueError("model_cut trong metadata phải nằm trong (0, 1)")
+        if meta.get("features", ",".join(spec.names)) != ",".join(spec.names):
+            raise ValueError("Thứ tự đặc trưng của mô hình khác feature_schema.json; chạy lại notebook 03")
         self.hidden = int(ins["h"].shape[-1])
         self.outputs = [o.name for o in self.sess.get_outputs()]
         self.rules = RuleScorer()
@@ -125,15 +147,19 @@ class FusionScorer:
     def score(self, values: dict, masks: dict, h: np.ndarray) -> tuple[float, list[dict], np.ndarray]:
         x = self.spec.model_input(values, masks)[None]
         out = dict(zip(self.outputs, self.sess.run(None, {"x": x, "h": h})))
-        prob = float(np.asarray(out["prob"]).reshape(-1)[0])
-        reasons = self.rules.score(values, masks)[1]  # giải thích dễ đọc cho giám thị
-        if "gates" in out:
+        model_score = calibrate_model(float(np.asarray(out["prob"]).reshape(-1)[0]), self.cut)
+        rule_score, reasons = self.rules.score(values, masks)  # mức sàn + giải thích dễ đọc cho giám thị
+        # chỉ nêu "Mô hình" là lý do khi chính mô hình vượt ngưỡng
+        if "gates" in out and model_score >= FLAG_SCORE:
             g = np.asarray(out["gates"]).reshape(-1)
             top = np.argsort(-g)[:3]
             reasons.append({"code": "MODEL", "label": "Mô hình: đóng góp chính từ "
                             + ", ".join(f"{self.spec.modalities[i]} ({g[i]:.2f})" for i in top),
-                            "modality": "model", "weight": round(prob, 3)})
-        return prob, reasons, np.asarray(out["h_out"], np.float32).reshape(1, -1)
+                            "modality": "model", "weight": round(model_score, 3)})
+        h_out = np.asarray(out["h_out"], np.float32).reshape(1, -1)
+        if not np.isfinite(h_out).all():
+            h_out = self.init_state()
+        return max(rule_score, model_score), reasons, h_out
 
 
 def load_scorer(path: Path, spec: FeatureSpec):

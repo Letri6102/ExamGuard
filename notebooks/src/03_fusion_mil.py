@@ -10,38 +10,44 @@
 # streaming; cổng `gates` dùng làm giải thích cho giám thị.
 #
 # **Dữ liệu:**
-# 1. **OEP** (Atoum et al., 24 người, video webcam + nhãn khoảng thời gian gian lận) — trích đặc trưng khuôn mặt (BlazeFace),
-#    âm thanh (Silero VAD), vật thể (YOLO từ notebook 02) bằng đúng công thức của trình duyệt. Tải từ Kaggle (cần `kaggle.json`).
+# 1. **OEP** (Atoum et al., 24 người, video webcam + nhãn khoảng thời gian gian lận) — **thước đo chính**. Trích đặc trưng
+#    khuôn mặt (BlazeFace), âm thanh (Silero VAD), vật thể (YOLO từ notebook 02) bằng đúng công thức của trình duyệt và server.
 #    Trang gốc: cvlab.cse.msu.edu/oep-dataset.html — hãy trích dẫn bài báo OEP khi dùng.
-# 2. **Phiên thi tổng hợp** có chèn đoạn gian lận (rời tab tra cứu, điện thoại, người nhắc, màn hình phụ, dán, chép câu trả lời LLM)
-#    và các tình huống vô hại dễ báo nhầm (thông báo hệ thống, ho, mất mạng, máy yếu). Cửa sổ nhịp gõ lấy từ dữ liệu thật
-#    của notebook 01 nếu có. **Nêu rõ trong bài báo phần nào dùng dữ liệu tổng hợp.**
+# 2. **Phiên thi tổng hợp** — **chỉ bổ trợ huấn luyện** các hành vi OEP không có (trình duyệt, chụp màn hình, thi hộ…), kèm
+#    các tình huống vô hại dễ báo nhầm. **Không dùng số đo trên dữ liệu này làm kết quả trong bài báo.**
 # 3. (Tùy chọn) Dữ liệu xuất từ trang giám thị ExamGuard (đặc trưng + nhãn xác nhận/bác cờ, mã giả danh) để tinh chỉnh.
 #
-# **Đánh giá:** chia theo người; AUC, recall @ FPR 1% / 5% mức cửa sổ và mức phiên; so với baseline luật ngưỡng (đang chạy
-# trên server khi chưa có mô hình); ablation từng phương thức, bỏ modality dropout, bỏ cổng, bỏ tiền huấn luyện;
-# ngưỡng theo hạng máy (C5).
+# **Đánh giá:** chia theo người trên OEP; mốc so sánh = luật ngưỡng (thô và đã làm trơn như server); khoảng tin cậy lấy mẫu
+# lại theo người. **Chỉ xuất `fusion_gru.onnx` khi mô hình hơn luật trên OEP**; không đạt thì file mang tên
+# `fusion_gru.KHONG_TRIEN_KHAI.onnx` và server từ chối nạp. Khi được nạp, điểm cuối = max(luật, mô hình đã hiệu chỉnh).
 #
-# Thời gian: không có OEP ~15 phút (GPU T4); có OEP thêm ~30–60 phút trích đặc trưng.
+# **Kết quả:** mỗi lần chạy ghi vào một thư mục mới `MyDrive/examguard/fusion_v2/<thời điểm>/`, không ghi đè lần chạy trước.
+# Cuối notebook có ô **"TÓM TẮT"** để sao chép gửi đi.
+#
+# Thời gian: trích đặc trưng OEP ~30–60 phút (chỉ lần đầu), sau đó huấn luyện và đánh giá chéo trên GPU.
 
 # %%
 !pip -q install -U kaggle  # bản mới mới đọc được API token dạng KGAT_...
 !pip -q install mediapipe silero-vad onnx onnxruntime opencv-python-headless pyarrow
 
 # %%
+import hashlib
 import json
 import math
 import os
 import random
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
 
-from eg_common import (DIM, EPISODES, FEATURES, MOD_OF, MOD_SLICES, MODALITIES, SCALES, WINDOW_S, build_fusion_model,
-                       check_onnx_parity, export_fusion_onnx, make_synthetic_sessions, model_input, rule_score_matrix,
-                       summarize)
+from eg_common import (DIM, EPISODES, FEATURES, FLAG_SCORE, MOD_OF, MOD_SLICES, MODALITIES, SCALES, SCHEMA, WINDOW_S,
+                       YoloOnnx, audio_window, bootstrap_ap_diff, browser_frame, build_fusion_model, check_onnx_parity,
+                       cut_at_fpr, export_fusion_onnx, face_window, flag_threshold_at_fpr, head_pose, hybrid_score,
+                       make_synthetic_sessions, model_input, rule_score_matrix, set_onnx_metadata, summarize,
+                       with_benign_background)
 
 OUT = Path("/content/examguard")
 try:
@@ -51,6 +57,8 @@ try:
 except Exception as e:
     print("Không mount được Drive:", e)
 OUT.mkdir(parents=True, exist_ok=True)
+RUN_DIR = OUT / "fusion_v2" / time.strftime("%Y%m%d-%H%M%S")
+RUN_DIR.mkdir(parents=True, exist_ok=True)
 DATA = Path("/content/data") if Path("/content").exists() else Path("data")
 DATA.mkdir(parents=True, exist_ok=True)
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
@@ -71,8 +79,8 @@ print("Thiết bị:", DEV, "| đầu vào mô hình:", DIM, "chiều")
 #   và chép vào `MyDrive/examguard_data/oep/`. Khóa Kaggle được lưu vào `MyDrive/examguard_data/` để lần sau khỏi nhập lại.
 # - **Các lần sau:** chép từ Drive về ổ máy Colab (nhanh hơn tải lại), không cần Kaggle nữa.
 # - Cần ~5 GB trống trên Drive. Video đeo kính (`*2.avi`, ~8 GB) không dùng nên không lưu; đặt `KEEP_WEARCAM = True` nếu cần.
-# - Đặc trưng đã trích được lưu ở `MyDrive/examguard/oep_features.npz`; khi file này có rồi thì không cần video nữa.
-#   Xóa file đó nếu muốn trích lại (ví dụ sau khi huấn luyện lại YOLO ở notebook 02).
+# - Đặc trưng đã trích được lưu ở `MyDrive/examguard/oep_features_v2_<mã>.npz`. Mã đổi theo công thức trích và file YOLO,
+#   nên đổi YOLO thì notebook tự trích lại (~30–60 phút); file `oep_features.npz` của bản cũ không còn được dùng.
 #
 # Không có khóa Kaggle thì đặt `USE_OEP = False` (vẫn huấn luyện được trên phiên tổng hợp, nhưng kết quả **không** đủ cho bài báo).
 
@@ -185,7 +193,7 @@ if subjects:
 # %% [markdown]
 # ### Đọc nhãn `gt.txt`
 # Mỗi dòng: `bắt_đầu kết_thúc loại`. Thời gian dạng `MMSS` (vd `0123` = 1 phút 23 giây) hoặc `mm:ss` hoặc giây.
-# **Kiểm tra lại** với vài dòng in ở trên trước khi chạy tiếp.
+# Ô dưới **dừng lại** nếu quá 5% số dòng không đọc được, thay vì âm thầm bỏ qua.
 
 # %%
 def parse_time(tok: str) -> float:
@@ -194,35 +202,53 @@ def parse_time(tok: str) -> float:
         parts = [float(x) for x in tok.split(":")]
         return sum(v * 60 ** (len(parts) - 1 - i) for i, v in enumerate(parts))
     if tok.isdigit() and len(tok) in (3, 4):
+        if int(tok[-2:]) >= 60:
+            raise ValueError(f"{tok} không phải MMSS")
         return int(tok[:-2]) * 60 + int(tok[-2:])
     return float(tok)
 
 
-def parse_gt(path: Path) -> list[tuple[float, float, str]]:
-    out = []
+def parse_gt(path: Path) -> tuple[list[tuple[float, float, str]], list[str]]:
+    """-> (các khoảng, các dòng không đọc được)."""
+    out, bad = [], []
     for line in path.read_text(errors="ignore").splitlines():
+        if not line.strip():
+            continue
         toks = line.replace(",", " ").split()
-        if len(toks) >= 2:
-            try:
-                a, b = parse_time(toks[0]), parse_time(toks[1])
-            except ValueError:
-                continue
-            if b >= a:
-                out.append((a, b, toks[2] if len(toks) > 2 else "?"))
-    return out
+        try:
+            a, b = parse_time(toks[0]), parse_time(toks[1])
+            if b < a:
+                raise ValueError("kết thúc trước bắt đầu")
+        except (ValueError, IndexError):
+            bad.append(line)
+            continue
+        out.append((a, max(b, a + 1), toks[2] if len(toks) > 2 else "?"))
+    return out, bad
 
 
+GT = {}
+gt_info = {}
 if USE_OEP:
-    for s in subjects[:3]:
-        print(s.name, parse_gt(s / "gt.txt")[:4])
+    bad_lines = []
+    for s in subjects:
+        GT[s.name], bad = parse_gt(s / "gt.txt")
+        bad_lines += [f"{s.name}: {b}" for b in bad]
+    all_iv = [iv for v in GT.values() for iv in v]
+    gt_info = {"intervals": len(all_iv), "bad_lines": bad_lines[:10],
+               "types": pd.Series([iv[2] for iv in all_iv], dtype=object).value_counts().to_dict(),
+               "example": (subjects[0] / "gt.txt").read_text(errors="ignore").splitlines()[:4]}
+    print(gt_info)
+    if len(bad_lines) > 0.05 * max(len(all_iv), 1):
+        raise ValueError("gt.txt không đúng định dạng dự kiến; gửi các dòng trên để sửa parse_gt trước khi huấn luyện.")
 
 # %% [markdown]
-# ## 2. Trích đặc trưng OEP bằng đúng công thức của trình duyệt
+# ## 2. Trích đặc trưng OEP bằng đúng công thức của trình duyệt và server
 # - Khuôn mặt: MediaPipe BlazeFace short-range, 1 khung/giây → `face_window` (6 điểm mốc → yaw/pitch).
-# - Âm thanh: Silero VAD trên âm thanh video, khung 100 ms → `audio_window`.
-# - Vật thể: YOLO (notebook 02) trên khung 320 px đã làm mờ mặt, mỗi 5 giây; giữ kết quả 15 giây như server.
-# - Danh tính / trình duyệt / nhịp gõ / bài làm: OEP không có → mask = 0 (đúng tình huống "thiếu phương thức");
-#   ở mục 4 sẽ ghép thêm nền trình duyệt + bài làm bình thường để không lệch phân bố.
+# - Vật thể: khung 320 px làm mờ mặt, JPEG như trình duyệt, gửi mỗi 5–10 giây; YOLO hậu xử lý như server (letterbox giữa,
+#   **NMS trước khi đếm người thứ hai**); giữ kết quả 15 giây.
+# - Âm thanh: Silero VAD từng khung 512 mẫu, lấy xác suất mới nhất mỗi 100 ms, ngưỡng 0,6 như trình duyệt.
+# - Danh tính / trình duyệt / nhịp gõ / bài làm: OEP không có → mask = 0. Mục 5 tạo thêm bản **ghép nền vô hại** cho các
+#   phương thức này để huấn luyện và đánh giá giống phiên thi thật.
 
 # %%
 import subprocess
@@ -230,12 +256,14 @@ import urllib.request
 
 import cv2
 
-from eg_common import audio_window, face_window, head_pose
-
 BLAZE = DATA / "blaze_face_short_range.tflite"
 if USE_OEP and not BLAZE.exists():
     urllib.request.urlretrieve("https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite", BLAZE)
-YOLO_ONNX = OUT / "proctor_yolo.onnx"  # từ notebook 02 (không có thì bỏ qua vật thể)
+YOLO_ONNX = OUT / "proctor_yolo.onnx"  # từ notebook 02
+HAS_YOLO = YOLO_ONNX.exists()
+if USE_OEP and not HAS_YOLO:
+    print("CẢNH BÁO: không có", YOLO_ONNX, "→ thiếu nhánh vật thể, mô hình sẽ KHÔNG đủ điều kiện triển khai.")
+EXTRACT_VERSION = "v2.1"
 
 
 def make_face_detector():
@@ -246,84 +274,45 @@ def make_face_detector():
         base_options=BaseOptions(model_asset_path=str(BLAZE)), min_detection_confidence=0.5)), mp
 
 
-def make_yolo():
-    if not YOLO_ONNX.exists():
-        return None
-    import ast
-
-    import onnxruntime as ort
-    sess = ort.InferenceSession(str(YOLO_ONNX), providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
-    names = {int(k): v for k, v in ast.literal_eval(sess.get_modelmeta().custom_metadata_map["names"]).items()}
-    return sess, names
-
-
-GROUPS = {"obj_phone": ["cell phone"], "obj_book": ["book"], "obj_headphone": ["headphones"], "obj_screen": ["laptop", "tv"]}
-
-
-def yolo_groups(yolo, img320) -> dict:
-    sess, names = yolo
-    h, w = img320.shape[:2]
-    canvas = np.full((320, 320, 3), 114, np.uint8)
-    canvas[:h, :w] = img320
-    x = canvas[..., ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255
-    o = sess.run(None, {sess.get_inputs()[0].name: x})[0][0]
-    cls = o[4:]
-    res = {g: float(max((cls[i].max() for i, n in names.items() if n in labs), default=0.0)) for g, labs in GROUPS.items()}
-    pid = [i for i, n in names.items() if n == "person"]
-    if pid:
-        sc = np.sort(cls[pid[0]])[::-1]
-        res["obj_person_extra"] = float(sc[1]) if len(sc) > 1 and sc[1] > 0.25 else 0.0  # gần đúng (chưa NMS)
-    return res
-
-
-def pixelate(img, dets, W, H):
-    for d in dets:
-        b = d.bounding_box
-        cx, cy = b.origin_x + b.width / 2, b.origin_y + b.height / 2
-        bw, bh = b.width * 1.5, b.height * 1.7
-        x0, y0 = int(max(0, cx - bw / 2)), int(max(0, cy - bh / 2))
-        x1, y1 = int(min(W, cx + bw / 2)), int(min(H, cy + bh / 2))
-        if x1 - x0 > 2 and y1 - y0 > 2:
-            img[y0:y1, x0:x1] = cv2.resize(cv2.resize(img[y0:y1, x0:x1], (6, 8)), (x1 - x0, y1 - y0), interpolation=cv2.INTER_NEAREST)
-    return img
-
-
 def vad_frames(video: Path) -> tuple[np.ndarray, np.ndarray]:
-    """Cờ có tiếng nói + RMS mỗi 100 ms. OEP ghi micro thành file .wav riêng; không có thì lấy âm thanh trong video."""
-    from silero_vad import get_speech_timestamps, load_silero_vad
+    """Cờ có tiếng nói + RMS mỗi 100 ms, như audio.ts. OEP ghi micro thành .wav riêng; không có thì lấy tiếng trong video."""
+    from silero_vad import load_silero_vad
     src = next(iter(sorted(video.parent.glob("*.wav"))), video)
-    wav = DATA / (video.stem + "_16k.wav")
+    wav = DATA / f"{video.parent.name}_16k.wav"
+    wav.unlink(missing_ok=True)
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(src), "-ac", "1", "-ar", "16000", str(wav)], check=False)
     if not wav.exists():
         return np.zeros(0, bool), np.zeros(0)
     import soundfile as sf
     audio, sr = sf.read(str(wav), dtype="float32")
     model = load_silero_vad()
-    ts = get_speech_timestamps(torch.from_numpy(audio), model, sampling_rate=sr, return_seconds=True)
-    n = int(len(audio) / sr * 10)
-    flags = np.zeros(n, bool)
-    for t in ts:
-        flags[int(t["start"] * 10):int(t["end"] * 10)] = True
-    rms = np.array([np.sqrt(np.mean(audio[i * 1600:(i + 1) * 1600] ** 2) + 1e-12) for i in range(n)])
+    model.reset_states()
+    with torch.no_grad():
+        probs = np.array([float(model(torch.from_numpy(audio[a:a + 512]), sr).item())
+                          for a in range(0, len(audio) - 511, 512)])
+    ends = np.arange(1600, len(audio) + 1, 1600)
+    if not len(probs) or not len(ends):
+        return np.zeros(0, bool), np.zeros(0)
+    last = ends // 512 - 1                                   # khung VAD đã xong gần nhất tại thời điểm lấy mẫu
+    flags = probs[np.clip(last, 0, len(probs) - 1)] >= 0.6
+    rms = np.array([np.sqrt(np.mean(audio[e - 341:e] ** 2) + 1e-12) for e in ends])  # 1024 mẫu @48 kHz của AnalyserNode
     return flags, rms
 
 
-def extract_oep(subject: Path) -> dict | None:
+def extract_oep(subject: Path, yolo) -> dict | None:
     vids = sorted(subject.glob("*1.avi")) or sorted(subject.glob("*.avi"))  # *1.avi = webcam
     if not vids:
         return None
     video = vids[0]
     det, mp = make_face_detector()
-    yolo = make_yolo()
+    pick = random.Random(subject.name)  # lịch lấy khung cố định theo người
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS) or 30
-    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    dur = n_frames / fps
+    dur = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) / fps
     T = int(dur // WINDOW_S)
     face_samples = [[] for _ in range(T)]
-    obj = {}  # nhóm -> (xác suất, thời điểm)
-    obj_rows = [None] * T
-    last_frame_t = -1e9
+    frames = []  # (giây, kết quả YOLO)
+    next_frame = pick.randint(5, 10)
     for sec in range(int(dur)):
         cap.set(cv2.CAP_PROP_POS_MSEC, sec * 1000)
         ok, frame = cap.read()
@@ -334,8 +323,7 @@ def extract_oep(subject: Path) -> dict | None:
         dets = sorted(res.detections, key=lambda d: -d.bounding_box.width * d.bounding_box.height)
         if dets:
             b = dets[0].bounding_box
-            kps = [(k.x, k.y) for k in dets[0].keypoints]
-            yaw, pitch = head_pose(kps)
+            yaw, pitch = head_pose([(k.x, k.y) for k in dets[0].keypoints])
             s = {"count": len(dets), "yaw": yaw, "pitch": pitch, "cx": (b.origin_x + b.width / 2) / W,
                  "cy": (b.origin_y + b.height / 2) / H, "size": b.width * b.height / (W * H), "conf": dets[0].categories[0].score}
         else:
@@ -343,54 +331,72 @@ def extract_oep(subject: Path) -> dict | None:
         k = int(sec // WINDOW_S)
         if k < T:
             face_samples[k].append(s)
-        if yolo and sec % 5 == 0:
-            small = cv2.resize(pixelate(frame.copy(), dets, W, H), (320, int(320 * H / W)))
-            for g, v in yolo_groups(yolo, small).items():
-                obj[g] = (v, sec)
-            last_frame_t = sec
-        if k < T:
-            obj_rows[k] = {**{g: (v if sec - t <= 15 else 0.0) for g, (v, t) in obj.items()},
-                           "obj_age": min(sec - last_frame_t, 30)}
+        if yolo and sec >= next_frame:
+            boxes = [(d.bounding_box.origin_x / W, d.bounding_box.origin_y / H, d.bounding_box.width / W,
+                      d.bounding_box.height / H) for d in dets]
+            frames.append((sec, yolo.predict(browser_frame(frame, boxes))))
+            next_frame = sec + pick.randint(5, 10)
     cap.release()
+    det.close()
     flags, rms = vad_frames(video)
-    gt = parse_gt(subject / "gt.txt")
-    X, y = [], []
+    gt = GT[subject.name]
+    X, y, kind = [], [], []
+    j = -1
     for k in range(T):
+        t0, t1 = k * WINDOW_S, (k + 1) * WINDOW_S
         v = face_window(face_samples[k]) if face_samples[k] else {}
-        a0, a1 = int(k * WINDOW_S * 10), int((k + 1) * WINDOW_S * 10)
+        a0, a1 = int(t0 * 10), int(t1 * 10)
         has_audio = len(flags) >= a1
         if has_audio:
             v.update(audio_window(list(flags[a0:a1]), list(rms[a0:a1])))
-        has_obj = yolo is not None and obj_rows[k] is not None
+        while j + 1 < len(frames) and frames[j + 1][0] <= t1:
+            j += 1
+        has_obj = j >= 0 and t1 - frames[j][0] <= 30
         if has_obj:
-            v.update(obj_rows[k])
+            age = t1 - frames[j][0]
+            v.update({g: (p if age <= 15 else 0.0) for g, p in frames[j][1].items()})
+            v["obj_age"] = age
         masks = {"face": bool(face_samples[k]), "audio": has_audio, "object": has_obj}
         X.append(model_input(v, masks))
-        t0, t1 = k * WINDOW_S, (k + 1) * WINDOW_S
-        y.append(int(any(a < t1 and b > t0 for a, b, _ in gt)))
-    return {"id": f"oep:{subject.name}", "X": np.stack(X), "y": np.array(y), "tier": "mid", "source": "oep"}
+        hit = [typ for a, b, typ in gt if a < t1 and b > t0]
+        y.append(int(bool(hit)))
+        kind.append(hit[0] if hit else "")
+    return {"id": f"oep:{subject.name}", "X": np.stack(X), "y": np.array(y, np.int64), "kind": np.array(kind, dtype=str),
+            "tier": "mid", "source": "oep"}
 
 
 oep_sessions = []
 if USE_OEP:
-    cache = OUT / "oep_features.npz"
+    fp = hashlib.sha256(json.dumps([EXTRACT_VERSION, SCHEMA["features"], sorted(GT.items())], sort_keys=True).encode())
+    if HAS_YOLO:
+        fp.update(YOLO_ONNX.read_bytes())
+    cache = OUT / f"oep_features_v2_{fp.hexdigest()[:12]}.npz"
     if cache.exists():
-        z = np.load(cache, allow_pickle=True)
-        oep_sessions = list(z["sessions"])
+        with np.load(cache, allow_pickle=False) as z:
+            oep_sessions = [{"id": str(i), "X": z[f"X{k}"], "y": z[f"y{k}"], "kind": z[f"kind{k}"], "tier": "mid",
+                             "source": "oep"} for k, i in enumerate(z["ids"])]
+        print("Dùng đặc trưng đã trích:", cache.name)
     else:
         from tqdm.auto import tqdm
+        yolo = YoloOnnx(YOLO_ONNX) if HAS_YOLO else None
         for s in tqdm(subjects):
-            r = extract_oep(s)
+            r = extract_oep(s, yolo)
             if r:
                 oep_sessions.append(r)
-        np.savez_compressed(cache, sessions=np.array(oep_sessions, dtype=object))
+        np.savez_compressed(cache, ids=np.array([s["id"] for s in oep_sessions]),
+                            **{f"{f}{k}": s[f] for k, s in enumerate(oep_sessions) for f in ("X", "y", "kind")})
     print(len(oep_sessions), "phiên OEP; tỉ lệ cửa sổ gian lận:",
           round(float(np.mean(np.concatenate([s["y"] for s in oep_sessions]))), 3))
+    if HAS_YOLO:
+        Xo = np.concatenate([s["X"] for s in oep_sessions])
+        print("Tỉ lệ cửa sổ báo người thứ hai (≥0,5):", round(float((Xo[:, FI["obj_person_extra"]] >= 0.5).mean()), 3),
+              "— OEP đa số chỉ có một người, nên con số này phải nhỏ.")
 
 # %% [markdown]
 # ## 3. Phiên thi tổng hợp
-# Mỗi phiên = chuỗi cửa sổ 2 giây. Hành vi bình thường có nhiễu thực tế (nhìn ra ngoài thoáng qua, thông báo làm mất focus,
-# ho, mất mạng, máy yếu bỏ khung). Phiên gian lận có 1–3 đoạn thuộc các kiểu dưới đây. Cửa sổ nhịp gõ lấy từ dữ liệu thật
+# **Chỉ bổ trợ huấn luyện.** Mỗi phiên = chuỗi cửa sổ 2 giây. Hành vi bình thường có ca vô hại dễ nhầm (thông báo làm mất focus,
+# người đi ngang, giấy nháp, nhận nhầm điện thoại…). Phiên gian lận có 1–3 đoạn thuộc `EPISODES`, không phải lúc nào
+# cũng lộ tín hiệu. Cửa sổ nhịp gõ lấy từ dữ liệu thật
 # (notebook 01: B cho bình thường; T/FT cho chép câu trả lời LLM) nếu có file `keystroke_windows.parquet`.
 
 # %%
@@ -406,10 +412,14 @@ else:
     print("Không có keystroke_windows.parquet: dùng nhịp gõ mô phỏng (chạy notebook 01 để có dữ liệu thật).")
 
 
-N_SYN, T_SYN = 600, 450  # 600 phiên × 15 phút
+N_SYN, T_SYN = 200, 450  # 200 phiên × 15 phút: chỉ bổ trợ, không lấn át OEP
 syn_sessions = make_synthetic_sessions(N_SYN, T_SYN, rng, ks_bona=KS_BONA, ks_copy=KS_COPY)
-sessions = syn_sessions + oep_sessions
-print(len(sessions), "phiên; tỉ lệ cửa sổ gian lận", round(float(np.mean(np.concatenate([s["y"] for s in sessions]))), 3))
+# phiên sạch không dùng để huấn luyện: một nửa để đặt ngưỡng của mô hình, một nửa để kiểm tra báo nhầm
+clean_rng = np.random.default_rng(SEED + 1000)
+clean = make_synthetic_sessions(300, T_SYN, clean_rng, cheat_rate=0.0, ks_bona=KS_BONA, ks_copy=KS_COPY)
+CLEAN_CALIB, CLEAN_CHECK = clean[:150], clean[150:]
+print(len(syn_sessions), "phiên tổng hợp để huấn luyện; tỉ lệ cửa sổ gian lận",
+      round(float(np.mean(np.concatenate([s["y"] for s in syn_sessions]))), 3))
 
 # %% [markdown]
 # ## 4. (Tùy chọn) Dữ liệu thật từ ExamGuard
@@ -437,6 +447,7 @@ if PLATFORM_CSV.exists():
 # - **Tinh chỉnh MIL:** chia phiên thành đoạn 150 cửa sổ (5 phút). Mất mát = BCE theo cửa sổ (nơi có nhãn) + BCE mức túi
 #   (túi dương nếu đoạn có gian lận, điểm túi = log-sum-exp mềm của điểm cửa sổ).
 # - **Modality dropout:** mỗi đoạn tắt ngẫu nhiên từng phương thức với xác suất 0,3 (bắt buộc vì máy yếu / thiếu tín hiệu).
+# - **Cân bằng nguồn:** mỗi người OEP trong tập huấn luyện có 1 bản gốc + 5 bản ghép nền vô hại, để OEP chiếm khoảng 40%.
 
 # %%
 from torch import nn
@@ -451,7 +462,10 @@ def chunks(sess_list, chunk=CHUNK, stride=CHUNK // 2):
     xs, ys = [], []
     for s in sess_list:
         X, y = s["X"], s["y"]
-        for a in range(0, max(1, len(X) - chunk + 1), stride):
+        starts = list(range(0, max(1, len(X) - chunk + 1), stride))
+        if len(X) > chunk and starts[-1] != len(X) - chunk:
+            starts.append(len(X) - chunk)  # không bỏ phần cuối phiên
+        for a in starts:
             xc, yc = X[a:a + chunk], y[a:a + chunk]
             if len(xc) < chunk:
                 xc = np.concatenate([xc, np.zeros((chunk - len(xc), DIM), np.float32)])
@@ -531,6 +545,16 @@ def predict_session(model, X: np.ndarray) -> np.ndarray:
     return torch.sigmoid(logits)[0].cpu().numpy()
 
 
+@torch.no_grad()
+def predict_many(model, sess_list) -> list[np.ndarray]:
+    """Như predict_session, cho các phiên cùng độ dài: chạy theo lô cho nhanh."""
+    out = []
+    for a in range(0, len(sess_list), 64):
+        logits, _, _ = model(torch.tensor(np.stack([s["X"] for s in sess_list[a:a + 64]])).to(DEV))
+        out += list(torch.sigmoid(logits).cpu().numpy())
+    return out
+
+
 def server_risk(p: np.ndarray, decay=0.9) -> np.ndarray:
     """Giống backend: risk_t = max(decay·risk_{t-1}, 100·p_t)."""
     r, out = 0.0, []
@@ -540,130 +564,272 @@ def server_risk(p: np.ndarray, decay=0.9) -> np.ndarray:
     return np.array(out)
 
 # %% [markdown]
-# ## 6. Đánh giá chéo theo người (5 fold) + baseline luật ngưỡng + ablation
+# ## 6. Đánh giá trên OEP (chia theo người, 5 fold)
+# - Người ở fold kiểm tra **không** có mặt lúc huấn luyện. Dữ liệu tổng hợp chỉ nằm ở phía huấn luyện.
+# - Hai biến thể kiểm tra: **gốc** (chỉ mặt + vật thể + âm thanh) và **ghép nền** (đủ phương thức, giống phiên thi thật).
+# - Mốc so sánh: điểm luật từng cửa sổ và điểm luật làm trơn như server. Mô hình phải hơn **cả hai**.
+# - `RUN_ABLATIONS = True` chỉ cần cho bài báo (chậm hơn ~3 lần).
 
 # %%
 from sklearn.model_selection import GroupKFold
 
-RUN_ABLATIONS = True
-groups = np.array([s["id"] for s in sessions])
+RUN_ABLATIONS = False
+OEP_COPIES = 5          # số bản ghép nền mỗi người khi huấn luyện
+ADD_WINDOW_FPR = 0.001  # tỉ lệ cửa sổ sạch OEP mà riêng mô hình được phép vượt ngưỡng cờ
+ADD_SESSION_FPR = 0.02  # tỉ lệ phiên sạch mà riêng mô hình được phép gắn cờ
+FULL = "Hợp nhất (OEP + tổng hợp)"
+VARIANTS = ("gốc", "ghép nền")
+
+configs = {FULL: {}, "Chỉ huấn luyện OEP": {"use_synth": False}}
+if RUN_ABLATIONS:
+    configs.update({"Bỏ tiền huấn luyện": {"pretrain_on": False}, "Bỏ modality dropout": {"p_drop": 0.0},
+                    "Bỏ cổng hợp nhất": {"no_gate": True}})
+    configs.update({f"Chỉ {m}": {"only_modality": m} for m in ("face", "object", "audio")})  # các nhánh OEP có
 
 
-def run_fold(train_s, test_s, pretrain_on=True, p_drop=0.3, only_modality=None, no_gate=False):
+def augment_oep(sess_list, seed: int):
+    r = np.random.default_rng(seed)
+    out = list(sess_list)
+    for s in sess_list:
+        out += [{**s, "X": with_benign_background(s["X"], r, KS_BONA)} for _ in range(OEP_COPIES)]
+    return out
+
+
+bg_rng = np.random.default_rng(SEED + 2000)
+oep_test = {"gốc": oep_sessions,
+            "ghép nền": [{**s, "X": with_benign_background(s["X"], bg_rng, KS_BONA)} for s in oep_sessions]}
+
+
+def restrict(sess_list, only_modality):
+    if only_modality is None:
+        return sess_list
+    out = []
+    for s in sess_list:
+        X = s["X"].copy()
+        for k, m in enumerate(MODALITIES):
+            if m != only_modality:
+                X[:, MOD_SLICES[m]] = 0
+                X[:, NF + k] = 0
+        out.append({**s, "X": X})
+    return out
+
+
+def train_model(oep_train, platform_train, seed: int, use_synth=True, pretrain_on=True, p_drop=0.3, only_modality=None,
+                no_gate=False):
+    torch.manual_seed(seed)
     model = build_fusion_model().to(DEV)
     if no_gate:
         model.gate.weight.data.zero_()
         model.gate.bias.data.zero_()
         model.gate.requires_grad_(False)
-    def restrict(sl):
-        if only_modality is None:
-            return sl
-        out = []
-        for s in sl:
-            X = s["X"].copy()
-            for k, m in enumerate(MODALITIES):
-                if m != only_modality:
-                    X[:, MOD_SLICES[m]] = 0
-                    X[:, NF + k] = 0
-            out.append({**s, "X": X})
-        return out
-    train_s, test_s = restrict(train_s), restrict(test_s)
-    Xc, Yc = chunks(train_s + platform_sessions)
+    train_s = augment_oep(oep_train, seed) + (syn_sessions if use_synth else []) + platform_train
+    Xc, Yc = chunks(restrict(train_s, only_modality))
     if pretrain_on:
         pretrain(model, Xc)
     finetune(model, Xc, Yc, p_drop=p_drop)
-    return model, [(s, predict_session(model, s["X"])) for s in test_s]
+    return model
 
 
-def collect(preds, key="model"):
-    yw, sw, ys, ss, rows = [], [], [], [], []
-    for s, p in preds:
-        m = s["y"] >= 0
-        yw.append(s["y"][m])
-        sw.append(p[m])
-        ys.append(int((s["y"] == 1).any()))
-        ss.append(float(server_risk(p).max()))
-    return {"window": summarize(np.concatenate(yw), np.concatenate(sw)), "session": summarize(np.array(ys), np.array(ss))}
+can_evaluate = len(oep_sessions) >= 5
+n_folds = 5
+oep_fold = np.zeros(len(oep_sessions), int)
+if can_evaluate:
+    groups = [s["id"] for s in oep_sessions]
+    for fold, (_, te) in enumerate(GroupKFold(n_splits=n_folds).split(oep_sessions, groups=groups)):
+        oep_fold[te] = fold
+platform_fold = np.arange(len(platform_sessions)) % n_folds
 
+oof = {c: {v: [None] * len(oep_sessions) for v in VARIANTS} for c in configs}
+platform_oof = [None] * len(platform_sessions)
+fold_clean_calib, fold_clean_check = [], []
+if can_evaluate:
+    for fold in range(n_folds):
+        tr_oep = [s for s, f in zip(oep_sessions, oep_fold) if f != fold]
+        tr_platform = [s for s, f in zip(platform_sessions, platform_fold) if f != fold]
+        for name, cfg in configs.items():
+            print(f"Fold {fold + 1}/{n_folds} · {name}")
+            model = train_model(tr_oep, tr_platform, SEED + fold, **cfg)
+            only = cfg.get("only_modality")
+            for v in VARIANTS:
+                for i in np.where(oep_fold == fold)[0]:
+                    oof[name][v][i] = predict_session(model, restrict([oep_test[v][i]], only)[0]["X"])
+            if name == FULL:
+                fold_clean_calib.append(predict_many(model, CLEAN_CALIB))
+                fold_clean_check.append(predict_many(model, CLEAN_CHECK))
+                for i in np.where(platform_fold == fold)[0]:
+                    platform_oof[i] = predict_session(model, platform_sessions[i]["X"])
+else:
+    print("Không đủ dữ liệu OEP: không đánh giá được, mô hình sẽ KHÔNG được phép triển khai.")
 
-configs = {"Hợp nhất (đầy đủ)": {}}
-if RUN_ABLATIONS:
-    configs.update({"Bỏ tiền huấn luyện": {"pretrain_on": False}, "Bỏ modality dropout": {"p_drop": 0.0},
-                    "Bỏ cổng hợp nhất": {"no_gate": True}})
-    configs.update({f"Chỉ {m}": {"only_modality": m} for m in ["face", "object", "audio", "browser", "keystroke"]})
+# %% [markdown]
+# ### Bảng kết quả chính (OEP)
+# Chỉ dùng bảng này cho bài báo. Cột `ΔAP` so với mốc luật tốt nhất; chỉ kết luận "hơn luật" khi cận dưới khoảng tin cậy > 0.
+# OEP không có phiên nào hoàn toàn sạch nên **không** báo cáo AUC / báo nhầm mức phiên trên OEP.
 
-all_preds = {k: [] for k in configs}
-rule_preds = []
-gkf = GroupKFold(n_splits=5)
-for fold, (tr, te) in enumerate(gkf.split(sessions, groups=groups)):
-    print(f"Fold {fold + 1}/5")
-    tr_s = [sessions[i] for i in tr]
-    te_s = [sessions[i] for i in te]
-    for name, kw in configs.items():
-        _, preds = run_fold(tr_s, te_s, **kw)
-        all_preds[name] += preds
-    rule_preds += [(s, rule_score_matrix(s["X"])) for s in te_s]
-
-rows = []
-for name, preds in [("Baseline luật ngưỡng", rule_preds)] + list(all_preds.items()):
-    r = collect(preds)
-    rows.append({"cấu hình": name, **{f"cửa sổ {k}": v for k, v in r["window"].items() if k not in ("n", "pos")},
-                 **{f"phiên {k}": v for k, v in r["session"].items() if k not in ("n", "pos")}})
+# %%
+rows, comparisons, oep_eval = [], {}, {}
+if can_evaluate:
+    y_all = np.concatenate([s["y"] for s in oep_sessions])
+    who = np.concatenate([[i] * len(s["y"]) for i, s in enumerate(oep_sessions)])
+    type_all = np.concatenate([s["kind"] for s in oep_sessions])
+    for v in VARIANTS:
+        per = [rule_score_matrix(s["X"]).astype(np.float64) for s in oep_test[v]]
+        scores = {"Luật ngưỡng": np.concatenate(per), "Luật ngưỡng + làm trơn": np.concatenate([server_risk(p) for p in per])}
+        scores.update({c: np.concatenate(oof[c][v]) for c in configs})
+        oep_eval[v] = scores
+        ap = {name: summarize(y_all, sc) for name, sc in scores.items()}
+        best_rule = max(("Luật ngưỡng", "Luật ngưỡng + làm trơn"), key=lambda n: ap[n]["ap"])
+        comparisons[v] = {b: bootstrap_ap_diff(y_all, scores[FULL], scores[b], who)
+                          for b in ("Luật ngưỡng", "Luật ngưỡng + làm trơn", *[c for c in configs if c != FULL])}
+        for name, sc in scores.items():
+            row = {"kiểm tra": v, "cấu hình": name, **{k: x for k, x in ap[name].items() if k not in ("n", "pos")}}
+            if name in configs:
+                d = bootstrap_ap_diff(y_all, sc, scores[best_rule], who)
+                row.update({"ΔAP so luật": d["diff"], "KTC95": f"[{d['lo']}, {d['hi']}]"})
+            rows.append(row)
 report = pd.DataFrame(rows)
-report.to_csv(OUT / "results_fusion.csv", index=False)
+report.to_csv(RUN_DIR / "results_oep.csv", index=False)
 report
 
 # %% [markdown]
-# ### Theo nguồn dữ liệu và theo kiểu gian lận (mô hình đầy đủ)
+# ### Theo loại gian lận của OEP
+# Recall ở ngưỡng có 5% cửa sổ sạch bị báo nhầm. Mã loại lấy nguyên từ `gt.txt` (ý nghĩa xem READ_ME của OEP).
 
 # %%
-by = []
-for src in ("oep", "synthetic"):
-    sub = [(s, p) for s, p in all_preds["Hợp nhất (đầy đủ)"] if s["source"] == src]
-    if sub:
-        by.append({"nguồn": src, **collect(sub)["window"]})
-for kind in EPISODES:
-    sub = [(s, p) for s, p in all_preds["Hợp nhất (đầy đủ)"] if s["source"] == "synthetic" and (kind in s.get("kinds", []) or not s["y"].any())]
-    by.append({"kiểu": kind, **collect(sub)["session"]})
-pd.DataFrame(by)
+type_rows = []
+if can_evaluate:
+    for name in ("Luật ngưỡng", FULL):
+        sc = oep_eval["gốc"][name]
+        thr = np.quantile(sc[y_all == 0], 0.95)
+        for t in sorted(set(type_all[y_all == 1])):
+            m = (y_all == 1) & (type_all == t)
+            type_rows.append({"cấu hình": name, "loại": str(t), "cửa sổ": int(m.sum()),
+                              "recall@fpr5%": round(float((sc[m] > thr).mean()), 3)})
+pd.DataFrame(type_rows)
 
 # %% [markdown]
-# ## 7. Ngưỡng theo hạng máy (C5)
-# Ngưỡng chung có thể làm máy yếu bị gắn cờ nhầm nhiều hơn. Tìm ngưỡng điểm rủi ro (thang 0–100 như server) để FPR mức phiên
-# bằng nhau giữa các hạng máy, rồi đặt vào `backend/.env`: `TIER_THRESHOLDS=low:..,mid:..,high:..`.
+# ## 7. Huấn luyện mô hình cuối, điều kiện triển khai, xuất ONNX
+# Server (`backend/app/services/risk.py`) nhận: input `x[1, 62]`, `h[1, 64]` → output `prob`, `h_out`, `gates`, và chỉ nạp
+# file có `deploy_ok=1` cùng `model_cut` trong metadata. Điểm cuối = **max(điểm luật, điểm mô hình đã hiệu chỉnh)**.
+#
+# Ngưỡng `model_cut` đặt đủ cao để riêng mô hình chỉ thêm rất ít báo nhầm. Khi đánh giá fold k, ngưỡng không dùng nhãn fold k.
+#
+# Điều kiện triển khai (**không nới để cho qua**):
+# 1. Có YOLO và ít nhất 20 người OEP.
+# 2. AP trên OEP hơn cả hai mốc luật ở cả hai biến thể (cận dưới KTC95 > 0).
+# 3. Điểm ghép bắt được nhiều hơn luật ở ngưỡng cờ 60, báo nhầm cửa sổ tăng ≤ 0,5 điểm %.
+# 4. Trên phiên sạch tổng hợp, số phiên bị gắn cờ tăng ≤ 5 điểm % so với luật.
+
+# %%
+def choose_cut(oof_neg, clean_preds) -> float:
+    return max(cut_at_fpr(oof_neg, ADD_WINDOW_FPR),
+               cut_at_fpr(np.array([p.max() for p in clean_preds]), ADD_SESSION_FPR))
+
+
+def flagged_share(sess_list, preds, cut) -> tuple[float, float]:
+    """Tỉ lệ phiên có ít nhất một cửa sổ đạt ngưỡng cờ: (luật, ghép)."""
+    r, h = [], []
+    for s, p in zip(sess_list, preds):
+        rs = rule_score_matrix(s["X"]).astype(np.float64)
+        r.append((rs >= FLAG_SCORE - 1e-6).any())
+        h.append((hybrid_score(rs, p, cut) >= FLAG_SCORE - 1e-6).any())
+    return float(np.mean(r)), float(np.mean(h))
+
+
+print("Huấn luyện mô hình cuối")
+final = train_model(oep_sessions, platform_sessions, SEED)
+final_calib = predict_many(final, CLEAN_CALIB)
+final_check = predict_many(final, CLEAN_CHECK)
+
+checks, operating, clean_flags, fold_cuts = {}, {}, {}, []
+checks["có YOLO"] = bool(HAS_YOLO)
+checks["≥ 20 người OEP"] = len(oep_sessions) >= 20
+model_cut = 1 - 1e-7
+if can_evaluate:
+    win_fold = np.concatenate([[f] * len(s["y"]) for s, f in zip(oep_sessions, oep_fold)])
+    for fold in range(n_folds):
+        other = (y_all == 0) & (win_fold != fold)
+        neg = np.concatenate([oep_eval[v][FULL][other] for v in VARIANTS])
+        fold_cuts.append(choose_cut(neg, fold_clean_calib[fold]))
+    model_cut = choose_cut(np.concatenate([oep_eval[v][FULL][y_all == 0] for v in VARIANTS]), final_calib)
+    for v in VARIANTS:
+        rule = oep_eval[v]["Luật ngưỡng"]
+        hyb = np.zeros_like(rule)
+        for fold, cut in enumerate(fold_cuts):
+            m = win_fold == fold
+            hyb[m] = hybrid_score(rule[m], oep_eval[v][FULL][m], cut)
+        r_on, h_on = rule >= FLAG_SCORE - 1e-6, hyb >= FLAG_SCORE - 1e-6
+        operating[v] = {"recall luật": float(r_on[y_all == 1].mean()), "recall ghép": float(h_on[y_all == 1].mean()),
+                        "báo nhầm luật": float(r_on[y_all == 0].mean()), "báo nhầm ghép": float(h_on[y_all == 0].mean())}
+        for b in ("Luật ngưỡng", "Luật ngưỡng + làm trơn"):
+            checks[f"AP hơn {b} ({v})"] = comparisons[v][b]["lo"] > 0
+        checks[f"recall ghép hơn luật ({v})"] = operating[v]["recall ghép"] > operating[v]["recall luật"]
+        checks[f"báo nhầm tăng ≤ 0,5 điểm % ({v})"] = operating[v]["báo nhầm ghép"] - operating[v]["báo nhầm luật"] <= 0.005
+    shares = [flagged_share(CLEAN_CHECK, p, c) for p, c in zip(fold_clean_check, fold_cuts)]
+    shares.append(flagged_share(CLEAN_CHECK, final_check, model_cut))
+    clean_flags = {"luật": shares[-1][0], "ghép (tệ nhất)": max(h for _, h in shares)}
+    checks["phiên sạch bị cờ tăng ≤ 5 điểm %"] = max(h - r for r, h in shares) <= 0.05
+else:
+    checks["có đánh giá trên OEP"] = False
+
+DEPLOY_OK = all(checks.values())
+for k, v in checks.items():
+    print("ĐẠT     " if v else "KHÔNG ĐẠT", k)
+
+final = final.cpu().eval()
+onnx_path = str(RUN_DIR / ("fusion_gru.onnx" if DEPLOY_OK else "fusion_gru.KHONG_TRIEN_KHAI.onnx"))
+export_fusion_onnx(final, onnx_path)
+set_onnx_metadata(onnx_path, {"deploy_ok": int(DEPLOY_OK), "model_cut": repr(float(model_cut))})
+err = check_onnx_parity(final, onnx_path, syn_sessions[0]["X"][:200])
+print("Sai khác ONNX vs PyTorch:", err)
+if DEPLOY_OK:
+    print("ĐƯỢC triển khai. Chép file này vào ExamGuard/backend/models/fusion_gru.onnx:", onnx_path)
+else:
+    print("KHÔNG triển khai: giữ luật ngưỡng. Đừng đổi tên file này để chép vào server (server cũng sẽ từ chối).")
+
+# %% [markdown]
+# ## 8. Ngưỡng theo hạng máy (C5)
+# **Chỉ** tính từ phiên sạch **thật** (CSV ở mục 4), cần ≥ 100 phiên sạch mỗi hạng máy. Không suy ngưỡng từ phiên tổng hợp.
+# Chưa đủ dữ liệu thì giữ ngưỡng mặc định của server (low 70, mid 60, high 60).
 
 # %%
 TARGET_FPR = 0.05
-preds = all_preds["Hợp nhất (đầy đủ)"]
+MIN_CLEAN_PER_TIER = 100
 tiers = {}
-for tier in ("low", "mid", "high"):
-    neg = [server_risk(p).max() for s, p in preds if s["tier"] == tier and not (s["y"] == 1).any()]
-    pos = [server_risk(p).max() for s, p in preds if s["tier"] == tier and (s["y"] == 1).any()]
-    if len(neg) < 10:
-        continue
-    thr = float(np.quantile(neg, 1 - TARGET_FPR))
-    global_fpr = float(np.mean(np.array(neg) >= 60))
-    tiers[tier] = {"threshold": round(thr, 1), "fpr@60": round(global_fpr, 3), "fpr@thr": round(float(np.mean(np.array(neg) >= thr)), 3),
-                   "recall@thr": round(float(np.mean(np.array(pos) >= thr)), 3) if pos else None}
-print(pd.DataFrame(tiers).T)
-print("\nTIER_THRESHOLDS=" + ",".join(f"{k}:{v['threshold']}" for k, v in tiers.items()))
+if DEPLOY_OK and platform_sessions:
+    for tier in ("low", "mid", "high"):
+        peaks = []
+        for s, p, f in zip(platform_sessions, platform_oof, platform_fold):
+            if s["tier"] != tier or not (s["y"] == 0).all():
+                continue
+            peaks.append(100 * float(hybrid_score(rule_score_matrix(s["X"]), p, fold_cuts[f]).max()))
+        if len(peaks) < MIN_CLEAN_PER_TIER:
+            print(f"{tier}: mới có {len(peaks)} phiên sạch thật, giữ mặc định")
+            continue
+        thr = flag_threshold_at_fpr(np.array(peaks), TARGET_FPR)
+        if thr is None:
+            print(f"{tier}: không đạt được mức báo nhầm mục tiêu, giữ mặc định")
+            continue
+        tiers[tier] = {"threshold": thr, "clean_sessions": len(peaks), "fpr@thr": float(np.mean(np.array(peaks) >= thr))}
+if tiers:
+    print("TIER_THRESHOLDS=" + ",".join(f"{k}:{v['threshold']}" for k, v in tiers.items()))
+else:
+    print("Giữ ngưỡng mặc định; không cần sửa backend/.env.")
 
 # %% [markdown]
-# ## 8. Huấn luyện mô hình cuối trên toàn bộ dữ liệu và xuất ONNX cho server
-# Server (`backend/app/services/risk.py`) nhận: input `x[1, 62]`, `h[1, 64]` → output `prob`, `h_out`, `gates`.
-# Ô dưới còn kiểm tra ONNX chạy từng bước cho kết quả khớp PyTorch chạy cả chuỗi.
+# ## TÓM TẮT — sao chép toàn bộ kết quả ô dưới để gửi đi
 
 # %%
-final = build_fusion_model().to(DEV)
-Xc, Yc = chunks(sessions + platform_sessions)
-pretrain(final, Xc)
-finetune(final, Xc, Yc)
-final = final.cpu().eval()
-onnx_path = str(OUT / "fusion_gru.onnx")
-export_fusion_onnx(final, onnx_path)
-err = check_onnx_parity(final, onnx_path, sessions[0]["X"][:200])
-print("Sai khác ONNX vs PyTorch:", err)
-json.dump({"report": report.to_dict(orient="records"), "tiers": tiers, "n_sessions": len(sessions),
-           "oep_sessions": len(oep_sessions), "platform_sessions": len(platform_sessions)},
-          open(OUT / "fusion_report.json", "w"), ensure_ascii=False, indent=1, default=str)
-print("Chép file này vào ExamGuard/backend/models/fusion_gru.onnx:", onnx_path)
+summary = {"deploy_ok": DEPLOY_OK, "checks": checks, "oep": report.to_dict(orient="records"),
+           "by_type": type_rows, "comparisons": comparisons, "operating_at_60": operating, "clean_flags": clean_flags,
+           "model_cut": model_cut, "tiers": tiers, "gt": gt_info,
+           "n": {"oep": len(oep_sessions), "synthetic_train": len(syn_sessions), "platform": len(platform_sessions),
+                 "keystroke_real": KS_BONA is not None, "yolo": HAS_YOLO},
+           "synthetic_kinds": EPISODES}
+with open(RUN_DIR / "fusion_report.json", "w") as f:
+    json.dump(summary, f, ensure_ascii=False, indent=1, default=str)
+print("===== TÓM TẮT NOTEBOOK 03 v2 =====")
+print(report.to_string(index=False))
+for key in ("by_type", "operating_at_60", "clean_flags", "checks", "gt", "n", "deploy_ok", "model_cut"):
+    print(key, "=", json.dumps(summary[key], ensure_ascii=False, default=str))
+print("Thư mục kết quả:", RUN_DIR)

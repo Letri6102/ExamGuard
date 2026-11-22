@@ -97,7 +97,7 @@ Không có thao tác nào tự khóa bài.
 
 **Trong giờ thi — server** (`backend/app/services/pipeline.py`): gateway WebSocket → hàng đợi tách luồng đặc trưng / khung
 (khung 2 mức ưu tiên: chùm sự kiện luôn giữ, khung mẫu bỏ ngẫu nhiên khi quá tải) → YOLO theo lô trên khung mờ mặt (bỏ khung sau khi
-xử lý) → bổ sung đặc trưng danh tính + vật thể → **chấm rủi ro** (mô hình hợp nhất ONNX nếu có, không thì luật ngưỡng có giải thích)
+xử lý) → bổ sung đặc trưng danh tính + vật thể → **chấm rủi ro** (luật ngưỡng có giải thích; nếu có mô hình hợp nhất đã qua đánh giá thì lấy max(luật, mô hình))
 → ghi lô xuống CSDL → cờ (ngưỡng theo hạng máy) → đẩy dashboard qua WebSocket chỉ khi điểm đổi.
 
 **Giám thị** (`/proctor`): bảng trực tiếp; chi tiết phiên với đồ thị rủi ro, lý do cờ, khung bằng chứng (mặt đã mờ; mọi lần xem đều
@@ -118,7 +118,7 @@ Mỗi notebook tự cài thư viện, tự tải dữ liệu, nhúng sẵn `feat
 |---|---|---|---|
 | `01_keystroke_llm` | Phát hiện chép câu trả lời LLM bằng nhịp gõ, song ngữ Việt–Anh; XGBoost + TCN; riêng/chung/chéo ngôn ngữ; né tránh (FP/FT) | Dong et al. 2026 (tiếng Việt, ~640 MB, Google Drive), IJCB 2024 (tiếng Anh, Git LFS) | `keystroke_windows.parquet` → notebook 03, 04 |
 | `02_yolo_proctor` | YOLO11n trên ảnh đã làm mờ mặt, 320 px: người, điện thoại, sách, laptop, tv, tai nghe | COCO 2017 + Open Images V7 (FiftyOne) | `proctor_yolo.onnx` → `backend/models/` |
-| `03_fusion_mil` | Mô hình hợp nhất GRU streaming, MIL, modality dropout, tiền huấn luyện tự giám sát; baseline luật; ablation; ngưỡng theo hạng máy | OEP qua Kaggle (cần `kaggle.json`) + phiên tổng hợp + (tùy chọn) CSV xuất từ ExamGuard | `fusion_gru.onnx` → `backend/models/`; `TIER_THRESHOLDS` → `backend/.env` |
+| `03_fusion_mil` | Mô hình hợp nhất GRU streaming, MIL, modality dropout, tiền huấn luyện tự giám sát; baseline luật; ablation; ngưỡng theo hạng máy | OEP qua Kaggle (cần API token) làm thước đo chính + phiên tổng hợp chỉ để bổ trợ huấn luyện + (tùy chọn) CSV xuất từ ExamGuard | `fusion_v2/<thời điểm>/fusion_gru.onnx` → `backend/models/` (chỉ có khi mô hình hơn luật trên OEP; file khác server từ chối) |
 | `04_privacy_federated` | Tái nhận dạng nhịp gõ trước/sau lớp bảo vệ (đường cong privacy–utility), dựng mặt từ khung mờ (LFW + ArcFace), membership inference không DP vs DP-SGD, FedAvg/FedProx/DP-FedAvg | LFW (sklearn), dữ liệu notebook 01 | hình + bảng cho C2 |
 
 Sửa notebook: sửa `notebooks/src/*.py` hoặc `notebooks/eg_common.py` rồi chạy `python3 notebooks/build_notebooks.py`.
@@ -126,7 +126,8 @@ Công thức đặc trưng trong `eg_common.py` phải giữ khớp `frontend/sr
 
 Lưu ý khi viết bài: kiểm tra giấy phép từng bộ dữ liệu (hai repo keystroke không ghi license); OEP yêu cầu trích dẫn bài gốc; phần
 dùng phiên tổng hợp phải nêu rõ — kết quả trên dữ liệu tổng hợp **không** phải bằng chứng hiệu quả (các đoạn gian lận tổng hợp được
-thiết kế quanh chính các tín hiệu mà luật ngưỡng dùng).
+thiết kế quanh chính các tín hiệu mà luật ngưỡng dùng). Số báo cáo của notebook 03 chỉ lấy từ bảng OEP; OEP không có phiên sạch
+nên không báo cáo báo nhầm mức phiên, và ngưỡng theo hạng máy chỉ tính từ phiên sạch thật.
 
 ## 5. Triển khai (Docker Compose)
 
