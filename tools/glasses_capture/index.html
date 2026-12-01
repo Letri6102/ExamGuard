@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ExamGuard · Thu dữ liệu kính AI</title>
+<style>
+  :root {
+    --bg: #11131a; --panel: #1a1d27; --line: #2c3040; --fg: #e8eaf0; --muted: #949ab0;
+    --accent: #5b8cff; --ok: #35c08a; --warn: #e0a33a; --err: #e05a5a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.55 system-ui, "Segoe UI", sans-serif; }
+  .wrap { max-width: 1000px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 19px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 26px 0 10px; color: var(--fg); }
+  p.sub { color: var(--muted); margin: 0 0 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+  select, input { background: #0e1016; color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+                  padding: 7px 9px; font: inherit; width: 100%; }
+  .row { display: flex; gap: 12px; flex-wrap: wrap; }
+  .row > div { flex: 1 1 170px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 7px; padding: 9px 16px;
+           font: inherit; font-weight: 600; cursor: pointer; }
+  button.ghost { background: #262a38; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  video { width: 100%; max-width: 560px; border-radius: 8px; background: #000; display: block; transform: scaleX(-1); }
+  .guide { position: relative; max-width: 560px; }
+  .guide .box { position: absolute; border: 2px dashed rgba(91,140,255,.75); border-radius: 50%/40%;
+                left: 30%; top: 18%; width: 40%; height: 58%; pointer-events: none; }
+  pre { background: #0e1016; border: 1px solid var(--line); border-radius: 7px; padding: 10px;
+        overflow: auto; max-height: 190px; font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+  .tag { display: inline-block; padding: 1px 7px; border-radius: 20px; font-size: 11px; font-weight: 600; }
+  .tag.ok { background: rgba(53,192,138,.16); color: var(--ok); }
+  .tag.warn { background: rgba(224,163,58,.16); color: var(--warn); }
+  .tag.err { background: rgba(224,90,90,.16); color: var(--err); }
+  ol, ul { padding-left: 20px; color: var(--muted); }
+  ol b, ul b { color: var(--fg); }
+  /* màn hình chạy thí nghiệm, chiếm toàn bộ khung nhìn */
+  #stage { position: fixed; inset: 0; background: #000; z-index: 50; display: none; }
+  #stage.on { display: block; }
+  #patt { position: absolute; inset: 0; }
+  #hud { position: absolute; left: 0; right: 0; bottom: 0; padding: 14px 18px; color: #7d8496;
+         font-size: 13px; background: linear-gradient(transparent, rgba(0,0,0,.85)); text-align: center; }
+  #cue { position: absolute; left: 0; right: 0; top: 42%; text-align: center; font-size: 30px; font-weight: 700;
+         color: #fff; text-shadow: 0 2px 18px #000; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Thu dữ liệu phát hiện kính AI</h1>
+  <p class="sub">Công cụ chạy cục bộ cho giai đoạn 0. Không gửi gì ra mạng — mọi file ghi vào thư mục bạn chọn.
+     Dùng Chrome hoặc Edge (cần File System Access API). Mở bằng <code>http://localhost</code> hoặc file:// đều được.</p>
+
+  <div class="panel">
+    <h2 style="margin-top:0">1 · Thiết lập</h2>
+    <div class="row">
+      <div>
+        <label>Camera</label>
+        <select id="cam"></select>
+      </div>
+      <div>
+        <label>Mã người tham gia (giả danh, vd. P01)</label>
+        <input id="subject" value="P01" />
+      </div>
+      <div>
+        <label>Mắt kính</label>
+        <select id="eyewear">
+          <option value="none">Không đeo kính</option>
+          <option value="regular">Kính thuốc thường</option>
+          <option value="regular_ar">Kính thường có lớp phủ chống phản xạ</option>
+          <option value="sunglasses">Kính mát</option>
+          <option value="smart">Kính AI (waveguide)</option>
+        </select>
+      </div>
+      <div>
+        <label>Model kính (nếu có)</label>
+        <input id="model" placeholder="vd. Even Realities G2" />
+      </div>
+      <div>
+        <label>Điều kiện đèn</label>
+        <select id="light">
+          <option value="ceiling_led">Đèn trần LED</option>
+          <option value="fluorescent">Đèn huỳnh quang</option>
+          <option value="window_day">Ánh sáng cửa sổ (ban ngày)</option>
+          <option value="desk_lamp">Đèn bàn</option>
+          <option value="dim">Tối / chỉ màn hình</option>
+        </select>
+      </div>
+      <div>
+        <label>Màn hình AR của kính</label>
+        <select id="arstate">
+          <option value="na">Không áp dụng</option>
+          <option value="on">Đang bật (có chữ)</option>
+          <option value="off">Đang tắt</option>
+        </select>
+      </div>
+    </div>
+    <div class="btns">
+      <button id="start">Bật camera</button>
+      <button id="lock" class="ghost" disabled>Khoá phơi sáng / cân bằng trắng</button>
+      <button id="pickdir" class="ghost">Chọn thư mục lưu…</button>
+    </div>
+    <pre id="caminfo">Chưa bật camera.</pre>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">2 · Xem trước</h2>
+    <div class="guide">
+      <video id="prev" playsinline muted></video>
+      <div class="box"></div>
+    </div>
+    <p class="sub" style="margin:10px 0 0">Đặt mặt vừa khung gợi ý, cách màn hình 50–70 cm. Giữ nguyên khoảng cách này
+       cho cả hai phép thu.</p>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">3 · Thu dữ liệu</h2>
+    <div class="row">
+      <div>
+        <label>A · Quét quay đầu — cho notebook 05 và 07</label>
+        <button id="runscan" disabled style="width:100%">Quét 20 giây</button>
+      </div>
+      <div>
+        <label>B · Thăm dò chủ động bằng màn hình — cho notebook 06</label>
+        <button id="runprobe" disabled style="width:100%">Chạy chuỗi mẫu sáng</button>
+      </div>
+    </div>
+    <pre id="log">Chưa thu lần nào.</pre>
+  </div>
+
+  <div class="panel">
+    <h2 style="margin-top:0">Quy trình đề nghị cho mỗi người tham gia</h2>
+    <ol>
+      <li><b>4 điều kiện đèn</b> × <b>mỗi loại mắt kính người đó có</b>.</li>
+      <li>Mỗi tổ hợp: chạy <b>A (quét)</b> 2 lần, rồi <b>B (thăm dò)</b> 1 lần.</li>
+      <li>Giai đoạn 0 chỉ thu <b>negative</b> (không kính / kính thường). Dùng để đo báo nhầm.</li>
+      <li>Đồng thuận bằng văn bản trước khi thu, vì dữ liệu là ảnh mặt thật.</li>
+    </ol>
+  </div>
+</div>
+
+<div id="stage">
+  <div id="patt"></div>
+  <div id="cue"></div>
+  <div id="hud"></div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const raf = () => new Promise((r) => requestAnimationFrame(() => r()));
+// Hai lần rAF + một khoảng lắng: đảm bảo mẫu sáng đã thực sự lên màn hình trước khi bắt khung webcam.
+const SETTLE_MS = 180;
+
+let stream = null, track = null, dirHandle = null;
+const logLines = [];
+function log(msg) {
+  logLines.push(new Date().toLocaleTimeString() + "  " + msg);
+  $("log").textContent = logLines.slice(-40).join("\n");
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function meta(extra) {
+  const s = track ? track.getSettings() : {};
+  return {
+    tool: "examguard-glasses-capture/1",
+    created_at: new Date().toISOString(),
+    subject: $("subject").value.trim(),
+    eyewear: $("eyewear").value,
+    eyewear_model: $("model").value.trim(),
+    light: $("light").value,
+    ar_display: $("arstate").value,
+    camera: { label: track ? track.label : "", width: s.width, height: s.height, frameRate: s.frameRate,
+              exposureMode: s.exposureMode, whiteBalanceMode: s.whiteBalanceMode, focusMode: s.focusMode,
+              exposureTime: s.exposureTime, colorTemperature: s.colorTemperature, iso: s.iso },
+    screen: { width: screen.width, height: screen.height, dpr: devicePixelRatio,
+              colorDepth: screen.colorDepth },
+    ...extra,
+  };
+}
+
+function stem(kind) {
+  const t = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "");
+  return `${kind}_${$("subject").value.trim() || "PXX"}_${$("eyewear").value}_${$("light").value}_${t}`;
+}
+
+// ---------------------------------------------------------------- ghi file
+async function pickDir() {
+  if (!window.showDirectoryPicker) { alert("Trình duyệt này không có File System Access API. File sẽ tải về thư mục Downloads."); return; }
+  dirHandle = await window.showDirectoryPicker({ mode: "readwrite" });
+  log("Thư mục lưu: " + dirHandle.name);
+}
+
+async function save(name, blob) {
+  if (dirHandle) {
+    const fh = await dirHandle.getFileHandle(name, { create: true });
+    const w = await fh.createWritable();
+    await w.write(blob);
+    await w.close();
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  await sleep(120);
+  URL.revokeObjectURL(a.href);
+}
+
+const saveJson = (name, obj) => save(name, new Blob([JSON.stringify(obj, null, 1)], { type: "application/json" }));
+
+// ---------------------------------------------------------------- camera
+async function listCams() {
+  const devs = await navigator.mediaDevices.enumerateDevices();
+  const cams = devs.filter((d) => d.kind === "videoinput");
+  $("cam").innerHTML = cams.map((c, i) => `<option value="${c.deviceId}">${c.label || "Camera " + (i + 1)}</option>`).join("");
+}
+
+async function startCam() {
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  const deviceId = $("cam").value || undefined;
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { deviceId: deviceId ? { exact: deviceId } : undefined,
+             width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+    audio: false,
+  });
+  track = stream.getVideoTracks()[0];
+  $("prev").srcObject = stream;
+  await $("prev").play();
+  await listCams();
+  showCamInfo();
+  $("lock").disabled = false;
+  $("runscan").disabled = false;
+  $("runprobe").disabled = false;
+}
+
+function showCamInfo() {
+  const s = track.getSettings();
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  const manual = (k) => (caps[k] || []).includes?.("manual") ? "có" : "không";
+  $("caminfo").textContent =
+    `${track.label}\n${s.width}×${s.height} @ ${s.frameRate ?? "?"} fps\n` +
+    `exposureMode=${s.exposureMode ?? "-"}  whiteBalanceMode=${s.whiteBalanceMode ?? "-"}  focusMode=${s.focusMode ?? "-"}\n` +
+    `Hỗ trợ chế độ manual:  phơi sáng=${manual("exposureMode")}  cân bằng trắng=${manual("whiteBalanceMode")}  nét=${manual("focusMode")}`;
+}
+
+// Tự động cân bằng trắng và tự động phơi sáng làm méo màu vệt phản xạ -> phá phân tích tán sắc ở notebook 06.
+// Webcam rẻ thường không cho khoá; khi đó vẫn thu được, nhưng phải ghi lại là đã không khoá.
+async function lockCam() {
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  const want = {};
+  for (const k of ["exposureMode", "whiteBalanceMode", "focusMode"]) {
+    if ((caps[k] || []).includes?.("manual")) want[k] = "manual";
+  }
+  if (!Object.keys(want).length) { log("Camera không cho khoá chế độ nào — ghi lại vào meta.json."); showCamInfo(); return; }
+  try {
+    await track.applyConstraints({ advanced: [want] });
+    log("Đã khoá: " + Object.keys(want).join(", "));
+  } catch (e) {
+    log("Khoá thất bại: " + e.message);
+  }
+  showCamInfo();
+}
+
+// ---------------------------------------------------------------- sân khấu mẫu sáng
+const stage = $("stage"), patt = $("patt"), cue = $("cue"), hud = $("hud");
+async function openStage() {
+  stage.classList.add("on");
+  try { await document.documentElement.requestFullscreen(); } catch (e) { /* không bắt buộc */ }
+  await sleep(250);
+}
+async function closeStage() {
+  stage.classList.remove("on");
+  patt.style.background = "#000";
+  cue.textContent = ""; hud.textContent = "";
+  if (document.fullscreenElement) { try { await document.exitFullscreen(); } catch (e) { /* bỏ qua */ } }
+}
+
+function grab() {
+  const v = $("prev");
+  const c = document.createElement("canvas");
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  // KHÔNG lật ảnh: phân tích cần toạ độ đúng của cảm biến.
+  c.getContext("2d", { willReadFrequently: false }).drawImage(v, 0, 0);
+  return new Promise((res) => c.toBlob((b) => res(b), "image/png"));
+}
+
+async function paint(css) {
+  patt.style.background = css;
+  await raf(); await raf();
+  await sleep(SETTLE_MS);
+}
+
+// ---------------------------------------------------------------- A · quét quay đầu
+// Video + mốc thời gian của từng hiệu lệnh. Notebook 07 cần đầu quay đủ rộng để tách
+// vệt sáng gắn-thế-giới khỏi vệt sáng gắn-đầu; notebook 05 cần đa góc để có eye glow.
+const SCAN_CUES = [
+  ["Nhìn thẳng vào camera", 2500],
+  ["Quay đầu từ từ sang PHẢI hết mức", 3000],
+  ["Giữ, rồi quay từ từ sang TRÁI hết mức", 4500],
+  ["Về giữa, rồi NGẨNG đầu lên", 3000],
+  ["Từ từ CÚI đầu xuống", 3000],
+  ["Về giữa, nghiêng đầu sang hai bên", 3000],
+  ["Xong — giữ yên", 1000],
+];
+
+async function runScan() {
+  const name = stem("scan");
+  await openStage();
+  patt.style.background = "#7a7a7a";  // nền xám trung tính: không tự tạo vệt sáng mạnh trên tròng kính
+  const mime = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm"].find((m) => MediaRecorder.isTypeSupported(m));
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12e6 });
+  const chunks = [];
+  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  const t0 = performance.now();
+  const marks = [];
+  rec.start(250);
+  for (const [text, ms] of SCAN_CUES) {
+    cue.textContent = text;
+    hud.textContent = `Quét · ${name}`;
+    marks.push({ t: +((performance.now() - t0) / 1000).toFixed(3), cue: text });
+    await sleep(ms);
+  }
+  rec.stop();
+  await new Promise((r) => (rec.onstop = r));
+  await closeStage();
+  const blob = new Blob(chunks, { type: mime });
+  await save(name + ".webm", blob);
+  await saveJson(name + ".json", meta({ kind: "scan", mime, duration_s: +((performance.now() - t0) / 1000).toFixed(3),
+                                        background: "#7a7a7a", cues: marks }));
+  log(`A xong: ${name}.webm (${(blob.size / 1e6).toFixed(1)} MB)`);
+}
+
+// ---------------------------------------------------------------- B · thăm dò chủ động
+// Với MỖI mẫu sáng, bắt một cặp khung (tắt → bật) liền nhau. Ảnh vi sai bật−tắt cô lập đúng
+// phần phản xạ do màn hình gây ra, loại đèn trần và nền. Notebook 06 dựa hoàn toàn vào cặp này.
+function bar(dir, posPct, thickPct) {
+  const a = `${posPct - thickPct / 2}%`, b = `${posPct + thickPct / 2}%`;
+  const g = dir === "h" ? "to bottom" : "to right";
+  return `linear-gradient(${g}, #000 0 ${a}, #fff ${a} ${b}, #000 ${b} 100%)`;
+}
+
+const PROBE_PATTERNS = [
+  ["white", "#ffffff"],
+  ["red", "rgb(255,0,0)"],
+  ["green", "rgb(0,255,0)"],
+  ["blue", "rgb(0,0,255)"],
+  ["bar_h_30", bar("h", 30, 7)],
+  ["bar_h_50", bar("h", 50, 7)],
+  ["bar_h_70", bar("h", 70, 7)],
+  ["bar_v_30", bar("v", 30, 7)],
+  ["bar_v_50", bar("v", 50, 7)],
+  ["bar_v_70", bar("v", 70, 7)],
+];
+// Lặp cả chuỗi ở vài thế đầu: hiện tượng nhiễu xạ phụ thuộc góc rất mạnh.
+const PROBE_POSES = [
+  ["Nhìn thẳng vào camera", "center"],
+  ["Quay đầu sang phải ~20°, giữ yên", "yaw_right"],
+  ["Quay đầu sang trái ~20°, giữ yên", "yaw_left"],
+  ["Ngẩng nhẹ ~15°, giữ yên", "pitch_up"],
+];
+
+async function runProbe() {
+  const name = stem("probe");
+  await openStage();
+  const frames = [];
+  const t0 = performance.now();
+  for (const [cueText, pose] of PROBE_POSES) {
+    cue.textContent = cueText;
+    patt.style.background = "#000";
+    hud.textContent = "Chuẩn bị…";
+    await sleep(2200);
+    cue.textContent = "";
+    for (const [pname, css] of PROBE_PATTERNS) {
+      hud.textContent = `${pose} · ${pname}`;
+      await paint("#000");
+      const off = await grab();
+      await paint(css);
+      const on = await grab();
+      const fOff = `${name}__${pose}__${pname}__off.png`, fOn = `${name}__${pose}__${pname}__on.png`;
+      await save(fOff, off);
+      await save(fOn, on);
+      frames.push({ pose, pattern: pname, css, off: fOff, on: fOn,
+                    t: +((performance.now() - t0) / 1000).toFixed(3) });
+    }
+  }
+  await closeStage();
+  await saveJson(name + ".json", meta({ kind: "probe", prefix: name, settle_ms: SETTLE_MS, frames }));
+  log(`B xong: ${frames.length} cặp khung, tiền tố ${name}`);
+}
+
+// ---------------------------------------------------------------- nối dây
+$("start").onclick = () => startCam().catch((e) => { log("Lỗi camera: " + e.message); alert(e.message); });
+$("cam").onchange = () => { if (stream) startCam().catch((e) => log("Lỗi: " + e.message)); };
+$("lock").onclick = () => lockCam();
+$("pickdir").onclick = () => pickDir().catch((e) => log("Lỗi chọn thư mục: " + e.message));
+
+function guard(fn, btn) {
+  return async () => {
+    for (const b of ["runscan", "runprobe", "start", "lock"]) $(b).disabled = true;
+    try { await fn(); } catch (e) { log("Lỗi: " + e.message); await closeStage(); alert(e.message); }
+    for (const b of ["runscan", "runprobe", "start", "lock"]) $(b).disabled = false;
+  };
+}
+$("runscan").onclick = guard(runScan);
+$("runprobe").onclick = guard(runProbe);
+
+listCams().catch(() => {});
+</script>
+</body>
+</html>

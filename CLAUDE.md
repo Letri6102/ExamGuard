@@ -1,0 +1,197 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Toàn bộ mã nguồn, chú thích, chuỗi giao diện và tài liệu của repo này viết bằng **tiếng Việt**. Giữ nguyên quy ước đó khi
+thêm mã mới (chú thích/docstring tiếng Việt, thuật ngữ kỹ thuật giữ tiếng Anh).
+
+`README.md` là tài liệu chính cho người dùng (cài đặt, luồng xử lý, đối chiếu kế hoạch). File này chỉ ghi những điều
+cần đọc nhiều file mới hiểu.
+
+## Lệnh thường dùng
+
+Backend (Python 3.10/3.11, chạy trong `backend/`):
+
+```powershell
+python -m venv .venv ; .venv\Scripts\pip install -r requirements.txt -r requirements-dev.txt
+```
+```powershell
+.venv\Scripts\python -m app.seed_demo      # kỳ thi DEMO01, 12 câu, 5 thí sinh, tài khoản giám thị
+```
+```powershell
+.venv\Scripts\uvicorn app.main:app --port 8100
+```
+```powershell
+.venv\Scripts\python -m pytest -q
+```
+```powershell
+.venv\Scripts\python -m pytest -q backend/tests/test_units.py::test_schema_contract
+```
+
+Trên macOS/Linux đổi `.venv\Scripts\` thành `.venv/bin/`. Trên macOS có thể nhấn đúp `ExamGuard.command` (tự cài môi
+trường, build frontend khi mã đổi, chạy server ở `http://localhost:8100`, mở trình duyệt) — file này **chỉ dùng cho
+macOS**, không có bản Windows tương đương.
+
+Frontend (Node 20+, chạy trong `frontend/`):
+
+```powershell
+npm install        # postinstall chép WASM MediaPipe/Silero + tải BlazeFace vào public/
+```
+```powershell
+npm run build      # tsc --noEmit rồi vite build -> frontend/dist (backend tự serve nếu có)
+```
+```powershell
+npm test           # node --test tests/*.test.ts
+```
+```powershell
+npm run typecheck
+```
+
+Khi sửa giao diện: `npm run dev` (http://localhost:5173) song song với uvicorn. Camera chỉ hoạt động trên `localhost`
+hoặc `https://`.
+
+Notebook: sửa `notebooks/src/*.py` hoặc `notebooks/eg_common.py`, **không sửa `.ipynb` trực tiếp** (sẽ bị ghi đè), rồi:
+
+```powershell
+python notebooks/build_notebooks.py
+```
+
+Triển khai / tải:
+
+```powershell
+docker compose up -d --build
+```
+```powershell
+python loadtest/simulate_candidates.py -n 1000 --minutes 5
+```
+
+## Ba "hợp đồng" xuyên suốt hệ thống
+
+Đây là phần dễ làm sai nhất: cùng một công thức được cài ba lần ở ba nơi và phải khớp nhau.
+
+1. **`shared/feature_schema.json`** — danh sách 54 đặc trưng / cửa sổ 2 giây, kèm `modality`, `scale`, `source`
+   (`client` = trình duyệt tính, `server` = pipeline bổ sung). Thứ tự phần tử trong mảng `features` **là** thứ tự
+   chiều của vector mô hình; đổi thứ tự là làm hỏng mọi mô hình ONNX đã xuất (`FusionScorer` kiểm tra metadata
+   `features` và từ chối nạp). Backend expose nguyên file qua `GET /api/schema`; `build_notebooks.py` nhúng nó vào
+   mỗi notebook bằng `%%writefile`.
+2. **Công thức đặc trưng**: `frontend/src/monitor/features.ts` (bản chạy thật, hàm thuần, có test ở
+   `frontend/tests/features.test.ts`) ↔ `notebooks/eg_common.py` (bản Python cho notebook 01/03/04). Sửa một bên
+   phải sửa bên kia — `headPose`/`head_pose`, `faceWindow`/`face_window`, `keystrokeWindow`/`keystroke_window`,
+   `privatize`, `audioWindow`, `timeVsExpected`.
+3. **Baseline luật ngưỡng**: `backend/app/services/risk.py::RULES` ↔ `eg_common.py::rule_score` (+ `calibrate_model`,
+   `hybrid_score`). Notebook 03 so sánh mô hình với chính bộ luật này, nên hai bản phải cùng trọng số.
+
+`eg_common.py::nms`/`yolo_summarize`/`letterbox` cũng là bản sao của `backend/app/services/vision.py`.
+
+## Kiến trúc
+
+### Luồng dữ liệu trong giờ thi
+
+```
+frontend/src/monitor/*  ──1 WebSocket──▶  routers/exam.py (ws_router)  ──▶  Pipeline.ingest_*
+   face.ts (BlazeFace 1fps)                                                      │
+   audio.ts (Silero VAD)                                                         ├─ bus.publish_features
+   browser.ts (tab/focus/paste/IME)                                              └─ bus.publish_frame(high|low)
+   screenshot.ts (320px, mặt pixel hóa)                                                   │
+   features.ts ──▶ cửa sổ 2 giây                            services/bus.py (InMemory | Redis Streams)
+   store.ts (đệm IndexedDB khi mất mạng)                              │                  │
+   transport.ts ──▶ gửi + gửi bù                      _feature_loop            _frame_loop
+   warnings.ts ◀── cảnh báo từ server                        │                      │
+                                                   risk.py (chấm)        vision.py (YOLO theo lô)
+                                                             │                      │
+                                                   ghi lô CSDL + cờ   ──▶ cập nhật xác suất vật thể
+                                                             │              (khung bị bỏ sau khi xử lý)
+                                                   Hub.publish ──▶ /proctor dashboard (WebSocket)
+```
+
+`backend/app/services/pipeline.py` là trái tim hệ thống: `AttemptState` giữ trạng thái mỗi phiên trong RAM
+(risk, trạng thái ẩn GRU `h`, xác suất vật thể có TTL 15 giây, chùm khung bằng chứng, cooldown cảnh báo). Hai worker
+`asyncio` độc lập đọc hai hàng đợi; ghi CSDL luôn theo lô qua `asyncio.to_thread`.
+
+Những bất biến đã mã hóa trong pipeline, đừng vô tình phá:
+- Cửa sổ gửi bù sau khi mất mạng (`t_index <= last_t_index`) **được lưu nhưng không làm đổi** risk hiện tại.
+- Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ.
+- Dashboard chỉ nhận đẩy khi risk đổi ≥ 2 điểm hoặc sau 10 giây — đừng đổi thành đẩy mọi cửa sổ.
+- Hàng đợi khung có 2 mức ưu tiên: chùm sự kiện (`high`) luôn giữ, khung mẫu (`low`) bị bỏ khi quá tải.
+
+### Chấm rủi ro (`services/risk.py`)
+
+Hai bộ chấm cùng interface. `RuleScorer` là baseline luật ngưỡng, điểm = `1 - Π(1 - weight)` của các luật trúng, kèm
+lý do đọc được cho giám thị; luật bị bỏ qua nếu `masks[modality]` = 0 (phương thức đó không có dữ liệu).
+`FusionScorer` nạp GRU streaming từ ONNX và trả **`max(điểm luật, điểm mô hình đã hiệu chỉnh)`** — luật là mức sàn,
+có mô hình cũng không bao giờ thấp hơn.
+
+`FusionScorer.__init__` từ chối mô hình nếu thiếu `deploy_ok=1`, `model_cut ∈ (0,1)`, hoặc metadata `features` khác
+`feature_schema.json`. Đây là cổng chặn có chủ ý: chỉ mô hình đã chứng minh hơn luật trên OEP (notebook 03) mới được
+chạy thật. Nạp thất bại → tự quay về `RuleScorer` (xem `load_scorer`), server vẫn chạy.
+
+Điểm phiên: `risk_t = max(0.9 * risk_{t-1}, 100 * window_score)`. Gắn cờ khi `risk >= tier_thresholds[device_tier]`
+(`TIER_THRESHOLDS=low:70,mid:60,high:60`) — ngưỡng theo hạng máy để công bằng giữa thiết bị yếu/mạnh. Cờ đóng lại khi
+risk < 0,7 × ngưỡng.
+
+### Mô hình (đưa vào `backend/models/`)
+
+Không có mô hình nào trong repo (`backend/models/.gitkeep`). Hệ thống chạy đủ chức năng mà không có mô hình: thiếu
+YOLO → bỏ phân tích vật thể; thiếu/không hợp lệ fusion → dùng luật. Mô hình sinh ra từ `notebooks/`:
+`02_yolo_proctor` → `proctor_yolo.onnx`, `03_fusion_mil` → `fusion_gru.onnx`.
+
+### Nghiên cứu phát hiện kính AI (notebook 05–07 + `tools/`)
+
+Hướng công việc ưu tiên hiện tại. Khác mọi phần khác của repo ở một điểm quan trọng: **đây là nghiên cứu giai đoạn 0,
+chưa nối vào hệ thống chạy thật.** Notebook 05–07 không sinh mô hình nào cho `backend/models/`, không thêm đặc trưng
+nào vào `shared/feature_schema.json`, và không có luật nào trong `risk.py`. Đừng "hoàn thiện" bằng cách nối chúng vào
+pipeline — việc đó là giai đoạn 2, và điều kiện tiên quyết là có số liệu báo nhầm trên ≥ 100 phiên sạch thật.
+
+- `tools/glasses_capture/index.html` — trang chạy **cục bộ** (Chrome/Edge, cần File System Access API), thu dữ liệu
+  bằng webcam. Chế độ A quay video 20 s khi thí sinh quay đầu theo hiệu lệnh; chế độ B bắt **cặp khung tắt/bật đồng
+  bộ từng mẫu sáng** (chờ 2 × `requestAnimationFrame` + 180 ms lắng) để ảnh vi sai chỉ còn phần do màn hình gây ra.
+  Không gửi gì ra mạng. Đầu ra chép vào `MyDrive/examguard/glasses_raw/`.
+- `05_glasses_optflow` — tái lập pipeline HotMobile '26. **Pipeline đó không có bước huấn luyện nào** (SAM 2.1 và
+  RAFT dùng zero-shot, K-means không học tham số), nên không có gì để "huấn luyện lại" và không có ONNX để xuất.
+  Sáu lựa chọn thiết kế bài báo bỏ trống được phơi thành tham số ở ô cấu hình; `CLIP_FRAC` là cái quan trọng nhất.
+- `06_glasses_activeprobe` — đề xuất riêng: dùng màn hình thí sinh làm nguồn sáng biết trước. Đặc trưng chính là
+  `hl_sat` (bão hoà màu của vùng sáng **có màu nhất**, không phải vùng sáng nhất — vệt gương vô sắc sẽ át tín hiệu).
+  `REGION_REL` là sàn phát hiện, và đường cong độ nhạy ở mục 7b có vách đúng tại đó.
+- `07_glasses_glint` — đề xuất riêng: vệt sáng gắn đầu. Dùng lại clip của notebook 05, không cần thu thêm. Gọi
+  `eg_common.head_pose` (adapter 5 điểm YuNet → 4 điểm BlazeFace, miệng = trung điểm hai khoé) **đúng công thức
+  production** để giai đoạn 2 đưa được sang `frontend/src/monitor/` mà không phải cài lại.
+
+Bối cảnh, phản biện bài báo mẫu, so sánh các phương pháp khác và lộ trình: `docs/NGHIEN_CUU_PHAT_HIEN_KINH_AI.md`.
+Đọc file đó trước khi đề xuất gì về hướng này.
+
+### Những phần còn lại
+
+- `services/paper.py`: sinh đề riêng cho từng thí sinh (hoán vị câu/đáp án, tham số, cách diễn đạt) + watermark hiển
+  thị + truy vết lộ đề (`find_watermarks`, dấu vân tay nội dung). `safe_eval`/`sample_params` là sandbox tính toán
+  tham số — có test chặn thực thi mã.
+- `services/collusion.py`: phân tích sau giờ thi — chỉ số ω có điều kiện năng lực/độ khó, đáp án quy về đề gốc,
+  ngưỡng Bonferroni, lọc trước bằng đáp án sai hiếm, DTW thời gian, nhóm Louvain (`networkx`).
+- `services/bus.py`: `InMemoryBus` (1 tiến trình) và `RedisBus` (Redis Streams, nhiều tiến trình), cùng `Hub` /
+  `CandidateHub` cho hai chiều WebSocket (dashboard giám thị / cảnh báo về máy thí sinh).
+- `services/facereg.py`: FaceReg là **dịch vụ ngoài**, gọi server-to-server; `FACEREG_ADMIN_TOKEN` không bao giờ ra
+  trình duyệt. Trống `FACEREG_URL` = chế độ thử, bỏ qua xác thực.
+- `routers/`: `auth` (JWT, 3 vai trò), `admin` (ngân hàng câu hỏi, kỳ thi, nhập CSV), `exam` (thí sinh + WebSocket
+  giám sát), `proctor` (dashboard, chi tiết phiên, duyệt cờ = nhãn, thống kê C4/C5, xuất đặc trưng), `analysis`
+  (thông đồng, truy vết lộ đề).
+- Mọi lần giám thị xem bằng chứng đều ghi `AuditLog`; dữ liệu xuất ra chỉ có mã giả danh.
+
+## Nguyên tắc thiết kế không được vi phạm
+
+- **Dữ liệu thô không rời máy thí sinh.** Rời máy chỉ có: 54 số/2 giây, JPEG 320px đã **pixel hóa mặt ngay trên máy**,
+  ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm). Không gửi video, âm thanh, hay nội dung phím.
+- **Nhịp gõ được bảo vệ trước khi gửi**: chuẩn hóa theo 60 giây đầu + lượng tử hóa + nhiễu Laplace
+  (`privatize`, `PRIVATE_KEYSTROKE_FEATURES`); đường cong privacy–utility ở notebook 04.
+- **Hệ thống chỉ hỗ trợ — giám thị kết luận.** Không có thao tác nào tự khóa bài, kể cả khi risk tối đa. Mất mạng chỉ
+  được ghi nhận, không coi là gian lận.
+- **Cảnh báo tức thì cho thí sinh**: hành vi trình duyệt tự phát hiện được cảnh báo ngay trên máy
+  (`monitor/warnings.ts`); chỉ các luật mà **server** mới biết (`SERVER_WARNINGS`: điện thoại, người thứ hai, tai
+  nghe, sách, màn hình phụ) và trạng thái bị gắn cờ mới đẩy qua WebSocket.
+
+## Lưu ý khi dùng kết quả notebook cho bài báo
+
+- Số báo cáo của notebook 03 **chỉ lấy từ bảng OEP**. Phiên tổng hợp (`synth_session`) chỉ để bổ trợ huấn luyện: các
+  đoạn gian lận tổng hợp được thiết kế quanh chính những tín hiệu mà luật ngưỡng dùng, nên kết quả trên dữ liệu đó
+  **không** phải bằng chứng hiệu quả.
+- OEP không có phiên sạch → không báo cáo báo nhầm (false positive) ở mức phiên; `TIER_THRESHOLDS` chỉ được đổi khi
+  notebook 03 mục 8 tính được từ ≥ 100 phiên sạch **thật** mỗi hạng máy.
+- Kiểm tra giấy phép từng bộ dữ liệu (hai repo keystroke không ghi license; OEP yêu cầu trích dẫn bài gốc).
