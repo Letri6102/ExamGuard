@@ -40,8 +40,14 @@
 !apt-get -qq install -y git-lfs > /dev/null && git lfs install --skip-repo > /dev/null
 
 # %% [markdown]
-# ## 1. Cấu hình
-# Sửa `BUDGET_HOURS` cho khớp số giờ bạn định treo máy. Hai biến còn lại hiếm khi phải đổi.
+# ## 1. Cấu hình và kết nối Drive
+# **Ô này cần bạn có mặt**: nó mở cửa sổ xin quyền Google Drive. Mọi thư mục trên Drive được tạo tự động
+# (`examguard/`, `examguard/keystroke_overnight/jobs/`), không phải tạo tay.
+#
+# Không mount được Drive thì ô này **dừng hẳn**: kết quả sẽ rơi vào `/content`, mà `/content` bị xóa sạch khi
+# runtime chết — đúng cái đêm nay phải sống sót. Muốn chạy thử nhanh không cần Drive thì đặt `REQUIRE_DRIVE = False`.
+#
+# Sửa `BUDGET_HOURS` cho khớp số giờ bạn định treo máy; các biến còn lại hiếm khi phải đổi.
 
 # %%
 import hashlib
@@ -60,18 +66,22 @@ from sklearn.model_selection import GroupKFold
 from eg_common import (FEATURES, MOD_OF, MOD_SLICES, SCALES, bootstrap_ap_diff, download_keystroke_datasets,
                        keystroke_window_rows, load_english_keystrokes, load_vietnamese_keystrokes, summarize)
 
-OUT = Path("/content/examguard")
+REQUIRE_DRIVE = True       # xem ô chữ ở trên: đặt False chỉ khi cố tình chạy thử, chấp nhận mất kết quả
+
+OUT, ON_DRIVE = Path("/content/examguard"), False
 try:
     from google.colab import drive
     drive.mount("/content/drive")
-    OUT = Path("/content/drive/MyDrive/examguard")
+    OUT, ON_DRIVE = Path("/content/drive/MyDrive/examguard"), True
 except Exception as e:  # chạy ngoài Colab
     print("Không mount được Drive:", e)
-OUT.mkdir(parents=True, exist_ok=True)
+if REQUIRE_DRIVE and not ON_DRIVE:
+    raise SystemExit("DỪNG: chưa mount được Drive. Kết quả sẽ nằm ở /content và mất sạch khi runtime chết. "
+                     "Chạy lại ô này rồi bấm cho phép, hoặc đặt REQUIRE_DRIVE = False nếu chỉ chạy thử.")
 DATA = Path("/content/data") if Path("/content").exists() else Path("data")
 RUN = OUT / "keystroke_overnight"          # cố định, KHÔNG theo thời điểm — nhờ vậy chạy lại là tiếp tục
 JOBS = RUN / "jobs"
-JOBS.mkdir(parents=True, exist_ok=True)
+JOBS.mkdir(parents=True, exist_ok=True)    # tạo luôn cả OUT và RUN
 
 BUDGET_HOURS = 9.0         # hết giờ thì dừng sạch; chạy lại ô mục 5 để tiếp
 JOB_TIMEOUT_MIN = 25       # một job quá giờ này bị cắt, ghi lỗi, chạy tiếp
@@ -85,7 +95,10 @@ POS = {"P", "T", "FP", "FT"}        # gian lận = có hỗ trợ LLM
 KFEATS = [f for f in FEATURES if MOD_OF[f] == "keystroke"]
 KSCALE = SCALES[MOD_SLICES["keystroke"]]    # lấy từ feature_schema.json, không chép tay
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
-print("Thiết bị:", torch.cuda.get_device_name(0) if DEV == "cuda" else "CPU", "| kết quả:", RUN)
+print("Thiết bị:", torch.cuda.get_device_name(0) if DEV == "cuda" else "CPU")
+print("Job (một file một job):", JOBS)
+print("Bảng kết quả:", RUN / "results_keystroke_overnight.csv")
+print("Dữ liệu thô (tạm, không cần giữ):", DATA)
 
 # %% [markdown]
 # ## 2. Dữ liệu
