@@ -54,25 +54,10 @@ print("Kết quả lưu tại", OUT)
 # Nếu Google Drive báo quá lượt tải, mở link trong trình duyệt, "Add shortcut to Drive" rồi đặt `VI_DIR` trỏ tới đó.
 
 # %%
-import subprocess, zipfile
+from eg_common import download_keystroke_datasets
 
-VI_DIR = DATA / "Attack4"
-if not any(VI_DIR.glob("User*")):
-    subprocess.run(["gdown", "--folder", "https://drive.google.com/drive/folders/1NdT6VrEq26uF2DigYAlRVg1wT-xFlSHT",
-                    "-O", str(VI_DIR)], check=False)
+VI_DIR, EN_DIR = download_keystroke_datasets(DATA)
 print("Tiếng Việt:", len(list(VI_DIR.glob("User*"))), "người")
-
-EN_REPO = DATA / "keystroke-llm-plagiarism"
-if not EN_REPO.exists():
-    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ijcb-2024/keystroke-llm-plagiarism", str(EN_REPO)], check=False)
-    subprocess.run(["git", "lfs", "pull"], cwd=EN_REPO, check=False)
-EN_DIR = DATA / "en"
-for z in (EN_REPO / "Datasets").glob("*.zip"):
-    if z.stat().st_size < 1000:
-        print("⚠️", z.name, "vẫn là con trỏ Git LFS (hết băng thông LFS?). Tải tay từ GitHub và giải nén vào", EN_DIR)
-        continue
-    with zipfile.ZipFile(z) as f:
-        f.extractall(EN_DIR / z.stem.replace(" ", "_"))
 print("Tiếng Anh:", sorted(str(p.relative_to(EN_DIR)) for p in EN_DIR.rglob("*") if p.is_file())[:20])
 
 # %% [markdown]
@@ -85,86 +70,13 @@ print("Tiếng Anh:", sorted(str(p.relative_to(EN_DIR)) for p in EN_DIR.rglob("*
 #   `free` = tự viết (B), `fixed` = chép văn bản cho sẵn (T).
 
 # %%
-import json
-from collections import defaultdict
-
 import numpy as np
 import pandas as pd
 
-from eg_common import session_keystroke_windows, summarize
+from eg_common import load_english_keystrokes, load_vietnamese_keystrokes, summarize
 
-VI_LABEL = {("normal", "1"): "B", ("normal", "2"): "P", ("normal", "3"): "T", ("attack", "2"): "FP", ("attack", "3"): "FT"}
-
-
-def load_vietnamese(root: Path) -> list[dict]:
-    samples = []
-    for user_dir in sorted(root.glob("User*")):
-        for f in sorted(user_dir.glob("*.json")):
-            kind = "attack" if "attack" in f.name else "normal"
-            phase = "2" if f.name.startswith("second") else "1"
-            data = json.loads(f.read_text(encoding="utf-8"))
-            by_q = defaultdict(list)
-            for e in data.get("keystrokes", []):
-                qi = str(e.get("question_index", ""))
-                if "." not in qi:
-                    continue
-                sess, q = qi.split(".", 1)
-                lab = VI_LABEL.get((kind, sess))
-                if lab is None or (kind == "attack" and sess == "1"):
-                    continue
-                typ = "down" if str(e.get("event", "")).lower() == "keydown" else "up"
-                by_q[(lab, q)].append((float(e["timestamp"]), typ, e.get("code") or e.get("key"), False))
-            for (lab, q), ev in by_q.items():
-                samples.append({"lang": "vi", "user": user_dir.name, "question": f"{phase}.{q}", "label": lab, "events": ev})
-    return samples
-
-
-def _rows(v):
-    if isinstance(v, str):
-        v = json.loads(v)
-    if isinstance(v, dict):
-        v = v.get("keyboard_data", v.get("data", []))
-    return v
-
-
-def load_english(root: Path) -> list[dict]:
-    samples = []
-    for f in sorted(root.rglob("*")):
-        if not f.is_file() or f.suffix.lower() not in (".json", ".txt"):
-            continue
-        name = f.name.lower()
-        if "fixed" in name:
-            lab = "T"
-        elif "free" in name:
-            lab = "B"
-        else:
-            continue
-        try:
-            data = json.loads(f.read_text(encoding="utf-8", errors="ignore"))
-        except json.JSONDecodeError:
-            continue
-        source = "buffalo" if "buffalo" in name else "sbu" if "raw_temp" in name else "proposed"
-        for key, val in data.items():
-            ev = []
-            for r in _rows(val):
-                if len(r) < 3:
-                    continue
-                a, b = str(r[0]).upper(), str(r[1]).upper()
-                if a in ("KD", "KU"):
-                    typ, k = a, r[1]
-                elif b in ("KD", "KU"):
-                    typ, k = b, r[0]
-                else:
-                    continue
-                ev.append((float(r[2]), "down" if typ == "KD" else "up", str(k).lower(), False))
-            if len(ev) >= 20:
-                user = f"{source}:" + str(key).split("_")[0]
-                samples.append({"lang": "en", "user": user, "question": str(key), "label": lab, "events": ev, "source": source})
-    return samples
-
-
-vi = load_vietnamese(VI_DIR)
-en = load_english(EN_DIR)
+vi = load_vietnamese_keystrokes(VI_DIR)
+en = load_english_keystrokes(EN_DIR)
 samples = vi + en
 df_s = pd.DataFrame([{k: v for k, v in s.items() if k != "events"} | {"n_events": len(s["events"])} for s in samples])
 print(df_s.groupby(["lang", "label"]).agg(samples=("user", "size"), users=("user", "nunique"), events=("n_events", "median")))
@@ -174,16 +86,10 @@ print(df_s.groupby(["lang", "label"]).agg(samples=("user", "size"), users=("user
 # `epsilon=inf`: chưa thêm nhiễu (notebook 04 đánh giá ảnh hưởng của nhiễu Laplace lên độ chính xác và quyền riêng tư).
 
 # %%
-from eg_common import FEATURES, MOD_OF
+from eg_common import FEATURES, MOD_OF, keystroke_window_rows
 
 KFEATS = [f for f in FEATURES if MOD_OF[f] == "keystroke"]
-rows = []
-for sid, s in enumerate(samples):
-    ws = session_keystroke_windows(s["events"], warmup_s=20, epsilon=float("inf"))
-    for t, w in enumerate(ws):
-        if w["keys"] == 0:
-            continue
-        rows.append({"sample": sid, "t": t, "lang": s["lang"], "user": s["user"], "label": s["label"], **w})
+rows = keystroke_window_rows(samples, warmup_s=20, epsilon=float("inf"))
 win = pd.DataFrame(rows)
 win.to_parquet(OUT / "keystroke_windows.parquet")
 print(win.shape, "->", OUT / "keystroke_windows.parquet")

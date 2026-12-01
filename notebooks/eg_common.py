@@ -895,3 +895,133 @@ def set_onnx_metadata(path: str, meta: dict) -> None:
     kept.update({k: str(v) for k, v in meta.items()})
     onnx.helper.set_model_props(m, kept)
     onnx.save(m, path)
+
+
+# ----------------------------------------------------------------------------- dữ liệu nhịp gõ công khai
+# Dùng chung cho notebook 01 (thí nghiệm lẻ) và 08 (chạy luân phiên xuyên đêm) — giữ một bản duy nhất.
+VI_LABEL = {("normal", "1"): "B", ("normal", "2"): "P", ("normal", "3"): "T", ("attack", "2"): "FP", ("attack", "3"): "FT"}
+VI_DRIVE_FOLDER = "https://drive.google.com/drive/folders/1NdT6VrEq26uF2DigYAlRVg1wT-xFlSHT"
+EN_REPO_URL = "https://github.com/ijcb-2024/keystroke-llm-plagiarism"
+
+
+def download_keystroke_datasets(data_dir) -> tuple[Path, Path]:
+    """Tải bộ tiếng Việt (Dong et al., ICTAI 2026) và tiếng Anh (Kundu et al., IJCB 2024) vào `data_dir`.
+
+    Trả về `(vi_dir, en_dir)`. Chạy lại được: phần nào đã có thì bỏ qua. **Không raise** — chỉ in cảnh báo,
+    để vòng chạy xuyên đêm không chết vì Drive hết lượt tải hay Git LFS hết băng thông.
+    """
+    import subprocess
+    import zipfile
+
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    vi_dir, en_repo, en_dir = data_dir / "Attack4", data_dir / "keystroke-llm-plagiarism", data_dir / "en"
+    if not any(vi_dir.glob("User*")):
+        subprocess.run(["gdown", "--folder", VI_DRIVE_FOLDER, "-O", str(vi_dir)], check=False)
+    if not any(vi_dir.glob("User*")):
+        print("⚠️ Chưa có bộ tiếng Việt. Mở", VI_DRIVE_FOLDER, '-> "Add shortcut to Drive" rồi chép vào', vi_dir)
+    if not en_repo.exists():
+        subprocess.run(["git", "clone", "--depth", "1", EN_REPO_URL, str(en_repo)], check=False)
+        subprocess.run(["git", "lfs", "pull"], cwd=en_repo, check=False)
+    zips = sorted((en_repo / "Datasets").glob("*.zip")) if (en_repo / "Datasets").is_dir() else []
+    for z in zips:
+        if z.stat().st_size < 1000:
+            print("⚠️", z.name, "vẫn là con trỏ Git LFS (hết băng thông?). Tải tay từ GitHub và giải nén vào", en_dir)
+            continue
+        target = en_dir / z.stem.replace(" ", "_")
+        if target.exists():
+            continue
+        with zipfile.ZipFile(z) as f:
+            f.extractall(target)
+    if not zips:
+        print("⚠️ Chưa có bộ tiếng Anh trong", en_repo / "Datasets")
+    return vi_dir, en_dir
+
+
+def load_vietnamese_keystrokes(root) -> list[dict]:
+    """Bộ tiếng Việt: `{"keystrokes": [{key, code, event, timestamp, question_index "phiên.câu"}]}`.
+
+    Phiên 1 = B (tự viết), 2 = P (diễn đạt lại câu trả lời LLM), 3 = T (chép LLM); file `*_attack.json`:
+    phiên 2 = FP, 3 = FT (có thao túng nhịp gõ). Phím ảo của Unikey đã được tác giả loại bỏ.
+    """
+    from collections import defaultdict
+
+    samples = []
+    for user_dir in sorted(Path(root).glob("User*")):
+        for f in sorted(user_dir.glob("*.json")):
+            kind = "attack" if "attack" in f.name else "normal"
+            phase = "2" if f.name.startswith("second") else "1"
+            data = json.loads(f.read_text(encoding="utf-8"))
+            by_q = defaultdict(list)
+            for e in data.get("keystrokes", []):
+                qi = str(e.get("question_index", ""))
+                if "." not in qi:
+                    continue
+                sess, q = qi.split(".", 1)
+                lab = VI_LABEL.get((kind, sess))
+                if lab is None or (kind == "attack" and sess == "1"):
+                    continue
+                typ = "down" if str(e.get("event", "")).lower() == "keydown" else "up"
+                by_q[(lab, q)].append((float(e["timestamp"]), typ, e.get("code") or e.get("key"), False))
+            for (lab, q), ev in by_q.items():
+                samples.append({"lang": "vi", "user": user_dir.name, "question": f"{phase}.{q}", "label": lab, "events": ev})
+    return samples
+
+
+def _en_rows(v):
+    if isinstance(v, str):
+        v = json.loads(v)
+    if isinstance(v, dict):
+        v = v.get("keyboard_data", v.get("data", []))
+    return v
+
+
+def load_english_keystrokes(root) -> list[dict]:
+    """Bộ tiếng Anh: `{id: {"keyboard_data": [[KD|KU, phím, t], ...]}}` (một số file lưu chuỗi JSON, một số đảo cột).
+
+    `free` = tự viết (B), `fixed` = chép văn bản cho sẵn (T).
+    """
+    samples = []
+    for f in sorted(Path(root).rglob("*")):
+        if not f.is_file() or f.suffix.lower() not in (".json", ".txt"):
+            continue
+        name = f.name.lower()
+        if "fixed" in name:
+            lab = "T"
+        elif "free" in name:
+            lab = "B"
+        else:
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8", errors="ignore"))
+        except json.JSONDecodeError:
+            continue
+        source = "buffalo" if "buffalo" in name else "sbu" if "raw_temp" in name else "proposed"
+        for key, val in data.items():
+            ev = []
+            for r in _en_rows(val):
+                if len(r) < 3:
+                    continue
+                a, b = str(r[0]).upper(), str(r[1]).upper()
+                if a in ("KD", "KU"):
+                    typ, k = a, r[1]
+                elif b in ("KD", "KU"):
+                    typ, k = b, r[0]
+                else:
+                    continue
+                ev.append((float(r[2]), "down" if typ == "KD" else "up", str(k).lower(), False))
+            if len(ev) >= 20:
+                user = f"{source}:" + str(key).split("_")[0]
+                samples.append({"lang": "en", "user": user, "question": str(key), "label": lab, "events": ev, "source": source})
+    return samples
+
+
+def keystroke_window_rows(samples: list[dict], warmup_s: float = 60, epsilon: float = float("inf"), rng=None) -> list[dict]:
+    """Cắt mọi mẫu thành cửa sổ 2 giây (bỏ cửa sổ không có phím) -> các dòng để dựng DataFrame."""
+    rows = []
+    for sid, s in enumerate(samples):
+        for t, w in enumerate(session_keystroke_windows(s["events"], warmup_s=warmup_s, epsilon=epsilon, rng=rng)):
+            if w["keys"] == 0:
+                continue
+            rows.append({"sample": sid, "t": t, "lang": s["lang"], "user": s["user"], "label": s["label"], **w})
+    return rows

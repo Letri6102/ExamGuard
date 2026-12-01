@@ -135,6 +135,13 @@ Không có mô hình nào trong repo (`backend/models/.gitkeep`). Hệ thống c
 YOLO → bỏ phân tích vật thể; thiếu/không hợp lệ fusion → dùng luật. Mô hình sinh ra từ `notebooks/`:
 `02_yolo_proctor` → `proctor_yolo.onnx`, `03_fusion_mil` → `fusion_gru.onnx`.
 
+Notebook 08 là bản chạy **không cần trông** của cả nhánh nhịp gõ (cùng thí nghiệm với notebook 01): hàng đợi 63 job,
+mỗi job một file JSON trong `MyDrive/examguard/keystroke_overnight/jobs/`. Thư mục kết quả **không** mang dấu thời gian —
+đó chính là điều kiện để "chạy lại = tiếp tục" (ngược với `fusion_v2/<thời điểm>/` của notebook 03, nơi mỗi lần chạy phải
+độc lập). Hàng đợi xếp **seed ở vòng ngoài** để mất kết nối giữa đêm vẫn còn bảng đủ mọi cấu hình. Hàm đọc hai bộ dữ liệu
+nhịp gõ nằm trong `eg_common.py` (`download_keystroke_datasets`, `load_vietnamese_keystrokes`,
+`load_english_keystrokes`, `keystroke_window_rows`) để notebook 01 và 08 dùng chung một bản.
+
 ### Nghiên cứu phát hiện kính AI (notebook 05–07 + `tools/`)
 
 Hướng công việc ưu tiên hiện tại. Khác mọi phần khác của repo ở một điểm quan trọng: **đây là nghiên cứu giai đoạn 0,

@@ -8,7 +8,7 @@ ExamGuard/
 ├── shared/feature_schema.json   # "hợp đồng" 54 đặc trưng / 2 giây dùng chung: trình duyệt ↔ server ↔ notebook
 ├── backend/                     # FastAPI: thi, chấm, pipeline rủi ro, giám thị, thông đồng, truy vết lộ đề
 ├── frontend/                    # React + Vite: trang thi (giám sát trên máy), quản trị, giám thị
-├── notebooks/                   # 7 notebook Google Colab: huấn luyện + đánh giá cho bài báo
+├── notebooks/                   # 8 notebook Google Colab: huấn luyện + đánh giá cho bài báo
 ├── docs/                        # ghi chú nghiên cứu (vd. phát hiện kính AI)
 ├── tools/glasses_capture/       # trang thu dữ liệu kính AI chạy cục bộ (webcam + mẫu sáng trên màn hình)
 ├── loadtest/                    # giả lập N thí sinh qua WebSocket (C3)
@@ -125,6 +125,7 @@ Mỗi notebook tự cài thư viện, tự tải dữ liệu, nhúng sẵn `feat
 | `05_glasses_optflow` | **Phát hiện kính AI** — tái lập pipeline HotMobile '26 (SAM 2.1 + RAFT + K-means/silhouette) và đo báo nhầm trên người thật; phơi ra 6 lựa chọn bài báo bỏ trống | tự thu bằng `tools/glasses_capture/` | bảng FP + hình (không có mô hình: pipeline zero-shot, không huấn luyện) |
 | `06_glasses_activeprobe` | **Phát hiện kính AI** — thăm dò chủ động bằng chính màn hình thí sinh: ảnh vi sai bật/tắt, bão hoà màu, tách màu R–B, bậc nhiễu xạ; phương trình cách tử + phân tích độ nhạy | tự thu bằng `tools/glasses_capture/` | ngưỡng + hình cho đề xuất 5.1 |
 | `07_glasses_glint` | **Phát hiện kính AI** — vệt sáng cố định theo đầu: dùng `eg_common.head_pose`, ghép track vệt sáng, hồi quy theo yaw | dùng lại clip của notebook 05 | ngưỡng + hình cho đề xuất 5.2 |
+| `08_keystroke_overnight` | Chạy **luân phiên không cần trông**: 3 mô hình (XGBoost / TCN / GRU nhân quả) × 5 cấu hình ngôn ngữ × né tránh × ablation `warmup_s` × 3 seed = 63 job, mỗi job một file JSON nên mất kết nối là chạy lại tiếp được | như notebook 01 (tự tải lại nếu thiếu) | `results_keystroke_overnight.csv` + bảng ± lệch chuẩn giữa seed cho C1; tạo `keystroke_windows.parquet` nếu Drive chưa có |
 
 Notebook 05–07 là **nghiên cứu giai đoạn 0**: chúng không sinh mô hình nào cho `backend/models/`, và dữ liệu phải
 tự thu — mở `tools/glasses_capture/index.html` bằng Chrome/Edge trên máy có webcam, chọn thư mục lưu, chạy chế độ
