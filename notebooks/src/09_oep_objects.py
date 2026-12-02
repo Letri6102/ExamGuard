@@ -257,6 +257,11 @@ print(f"Tổng {len(frames)} khung, {len({f['subject'] for f in frames})} ngư�
 # Cần `proctor_yolo.onnx` của notebook 02. Không có thì mục này dừng — không có gì để đo khoảng cách miền của
 # một mô hình không tồn tại.
 #
+# **Trên Kaggle không phải chép file đi đâu.** Đã có file sẵn thì bấm **+ Add Input → Upload**, tải nó lên thành
+# một dataset (để **Private**) là xong: ô dưới tự tìm trong thư mục kết quả rồi trong `/kaggle/input/*/` và
+# `/kaggle/input/*/*/`. `/kaggle/input` là read-only, nhưng onnxruntime đọc trực tiếp được. Có cả
+# `proctor_yolo.pt` thì tải lên cùng dataset luôn — mục 7 cần nó để tinh chỉnh.
+#
 # Ô này vừa lấy **xác suất theo nhóm** (đúng cái server dùng, qua `yolo_summarize` nên **có NMS trước khi đếm
 # người thứ hai**) vừa lấy **hộp thô** để dành cho phần tinh chỉnh tuỳ chọn ở mục 7.
 
@@ -267,10 +272,30 @@ import onnxruntime as ort
 
 from eg_common import YOLO_GROUPS, letterbox, nms, yolo_summarize
 
-YOLO_ONNX = OUT / "proctor_yolo.onnx"
-if not YOLO_ONNX.exists():
+def find_model(fname: str):
+    """Tìm file mô hình: thư mục kết quả trước, rồi các dataset đã Add Data trên Kaggle.
+
+    `/kaggle/input` là read-only nhưng onnxruntime và ultralytics đọc trực tiếp được, nên **không cần chép tay**
+    sang `/kaggle/working`.
+    """
+    if (OUT / fname).exists():
+        return OUT / fname
+    if Path("/kaggle/input").is_dir():
+        for pat in (f"*/{fname}", f"*/*/{fname}"):
+            hit = next(iter(sorted(Path("/kaggle/input").glob(pat))), None)
+            if hit is not None:
+                return hit
+    return None
+
+
+YOLO_ONNX = find_model("proctor_yolo.onnx")
+if YOLO_ONNX is None:
     raise SystemExit(
-        "DỪNG: không có %s. Chạy notebook 02 trước (hoặc chép file lên Drive/kaggle working)." % YOLO_ONNX)
+        "DỪNG: không tìm thấy proctor_yolo.onnx.\n"
+        "- Đã có file sẵn: trên Kaggle bấm '+ Add Input' -> tab Upload, tải file lên thành một dataset (để"
+        " Private), rồi chạy lại ô này. Ô này tự tìm trong /kaggle/input nên KHÔNG phải chép tay đi đâu.\n"
+        "- Chưa có mô hình: chạy notebook 02 trước (bản mới chạy được trên Kaggle, ghi ra /kaggle/working).")
+print("Mô hình vật thể:", YOLO_ONNX)
 
 _sess = ort.InferenceSession(str(YOLO_ONNX), providers=["CPUExecutionProvider"])
 _inp = _sess.get_inputs()[0]
@@ -614,13 +639,13 @@ if DO_FINETUNE:
     print(f"Tập tinh chỉnh: {n_img} ảnh, {n_box} hộp (hộp đã được người xác nhận ở mức khung).")
     if n_box < 200:
         print("⚠️ Quá ít hộp để tinh chỉnh có nghĩa. Gắn nhãn thêm khung trước.")
-    elif not (OUT / "proctor_yolo.pt").exists():
-        print("⚠️ Không có", OUT / "proctor_yolo.pt", "— bỏ qua tinh chỉnh.")
+    elif find_model("proctor_yolo.pt") is None:
+        print("⚠️ Không tìm thấy proctor_yolo.pt (đã tìm cả", OUT, "và /kaggle/input) — bỏ qua tinh chỉnh.")
         print("   Tinh chỉnh phải bắt đầu từ ĐÚNG trọng số của notebook 02; khởi tạo lại từ yolo11n.pt là mô hình")
         print("   khác, so sánh AP với bản notebook 02 sẽ vô nghĩa. Chạy lại mục 4 của notebook 02 (bản mới đã")
-        print("   tự chép best.pt sang proctor_yolo.pt) rồi quay lại đây.")
+        print("   tự chép best.pt sang proctor_yolo.pt), hoặc tải file .pt lên cùng dataset với file .onnx.")
     else:
-        m = YOLO(str(OUT / "proctor_yolo.pt"))
+        m = YOLO(str(find_model("proctor_yolo.pt")))
         m.train(data=str(YDIR / "data.yaml"), epochs=FT_EPOCHS, imgsz=ISZ, seed=SEED,
                 freeze=10, lr0=0.002, project=str(RUN), name="ft", exist_ok=True)
         p = Path(m.export(format="onnx", imgsz=ISZ, dynamic=True, simplify=True, opset=17))
