@@ -12,6 +12,16 @@
 #
 # **Đầu ra:** `proctor_yolo.onnx` → chép vào `ExamGuard/backend/models/proctor_yolo.onnx` (server tự đọc tên lớp trong metadata).
 #
+# **Đầu ra đi đâu:** `proctor_yolo.onnx` (cho server) và `proctor_yolo.pt` (để notebook 09 tinh chỉnh).
+#
+# **Chạy được trên cả Kaggle và Colab.**
+#
+# | | Kaggle | Colab |
+# |---|---|---|
+# | File ra | `/kaggle/working/` — **nhớ Save Version**, thư mục này bị xoá khi phiên kết thúc | `MyDrive/examguard/` |
+# | Phải bật trước | *Settings → Accelerator → GPU*, **và *Settings → Internet → On*** (Kaggle đòi xác thực số điện thoại) | chọn runtime GPU |
+# | Vì sao cần Internet | FiftyOne **tải COCO + Open Images trong lúc chạy**; tắt mạng là mục 1 chết | |
+#
 # Thời gian: tải dữ liệu ~10 phút, huấn luyện YOLO11n 60 epoch ở 320 px ~45–70 phút trên GPU T4.
 # Giảm `MAX_PER_CLASS` / `EPOCHS` để chạy thử nhanh.
 
@@ -19,18 +29,41 @@
 !pip -q install ultralytics fiftyone onnx onnxruntime opencv-python-headless
 
 # %%
+import os
+import socket
 from pathlib import Path
 
-OUT = Path("/content/examguard")
-try:
-    from google.colab import drive
-    drive.mount("/content/drive")
-    OUT = Path("/content/drive/MyDrive/examguard")
-except Exception as e:
-    print("Không mount được Drive:", e)
+ON_KAGGLE = Path("/kaggle/working").is_dir() or Path("/kaggle/input").is_dir()
+
+if ON_KAGGLE:
+    OUT = Path("/kaggle/working")
+    WORK = OUT / "yolo"
+    # FiftyOne tải dữ liệu trong lúc chạy, nên không có mạng là mục 1 chết giữa đường sau khi đã
+    # cài xong thư viện. Chặn ngay ở đây, kèm đúng chỗ phải bật.
+    try:
+        socket.create_connection(("pypi.org", 443), timeout=8).close()
+    except OSError:
+        raise SystemExit(
+            "DỪNG: Kaggle đang TẮT Internet, FiftyOne sẽ không tải được COCO/Open Images.\n"
+            "Bật ở panel bên phải: Settings -> Internet -> On (Kaggle đòi xác thực số điện thoại),"
+            " rồi Run All lại.")
+    # Giữ cả cơ sở dữ liệu của FiftyOne trong /kaggle/working để không phụ thuộc thư mục home.
+    os.environ.setdefault("FIFTYONE_DATABASE_DIR", str(WORK / "fo_db"))
+    print("Nền tảng: Kaggle. NHỚ Save Version trước khi đóng phiên — /kaggle/working bị xoá khi phiên kết thúc.")
+else:
+    OUT = Path("/content/examguard")
+    try:
+        from google.colab import drive
+
+        drive.mount("/content/drive")
+        OUT = Path("/content/drive/MyDrive/examguard")
+    except Exception as e:
+        print("Không mount được Drive:", e, "-> file ra nằm ở", OUT, "và MẤT khi runtime chết.")
+    WORK = Path("/content/yolo") if Path("/content").exists() else Path("yolo_work")
+
 OUT.mkdir(parents=True, exist_ok=True)
-WORK = Path("/content/yolo") if Path("/content").exists() else Path("yolo_work")
 WORK.mkdir(parents=True, exist_ok=True)
+print("Thư mục kết quả:", OUT, "| thư mục làm việc:", WORK)
 
 CLASSES = ["person", "cell phone", "book", "laptop", "tv", "headphones"]
 MAX_PER_CLASS = 2500       # số ảnh tối đa mỗi lớp lấy từ mỗi nguồn
@@ -192,7 +225,13 @@ print([(i.name, i.shape) for i in sess.get_inputs()], [(o.name, o.shape) for o i
 print(sess.get_modelmeta().custom_metadata_map.get("names"))
 final = OUT / "proctor_yolo.onnx"
 final.write_bytes(onnx_path.read_bytes())
-print("Chép file này vào ExamGuard/backend/models/proctor_yolo.onnx:", final)
+print("Xong hai file:")
+print("  ", final, "-> chép vào ExamGuard/backend/models/proctor_yolo.onnx")
+print("  ", OUT / "proctor_yolo.pt", "-> notebook 09 cần file này để tinh chỉnh")
+if ON_KAGGLE:
+    print("\nKaggle: bấm Save Version NGAY, nếu không hai file trên mất cùng phiên.")
+    print("Muốn chạy notebook 09 trong một phiên khác thì tải hai file này lên thành một Kaggle Dataset"
+          " rồi Add Data, và chép về /kaggle/working/ ở đầu notebook 09.")
 
 # %% [markdown]
 # ## 7. Kiểm tra nhanh giống server: xác suất theo nhóm trên một khung đã làm mờ
