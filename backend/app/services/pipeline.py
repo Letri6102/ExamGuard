@@ -1,4 +1,4 @@
-"""Pipeline phía server: đặc trưng 2 giây + khung mờ mặt -> điểm rủi ro -> cờ -> dashboard giám thị.
+r"""Pipeline phía server: đặc trưng 2 giây + khung mờ mặt -> điểm rủi ro -> cờ -> dashboard giám thị.
 
   gateway (WebSocket/REST) --publish--> bus --worker đặc trưng--> chấm rủi ro, ghi lô xuống CSDL, cờ, đẩy dashboard
                                          \--worker khung------> YOLO theo lô -> cập nhật xác suất vật thể (khung bị bỏ)

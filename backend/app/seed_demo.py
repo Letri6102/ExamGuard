@@ -102,13 +102,21 @@ def main() -> int:
         if "pw" in locals():
             lines.append(f"Giám thị: giamthi / {pw}")
         f = s.data_dir / "demo_accounts.txt"
-        old = f.read_text().splitlines() if f.exists() else []
+        old = f.read_text(encoding="utf-8").splitlines() if f.exists() else []
         keep = [l for l in old if l.startswith("Giám thị:")] if "pw" not in locals() else []
-        f.write_text("\n".join(lines + keep) + "\n")
+        f.write_text("\n".join(lines + keep) + "\n", encoding="utf-8")
         f.chmod(0o600)
         print(f"\nĐã ghi tài khoản thử vào {f}")
     return 0
 
 
 if __name__ == "__main__":
+    # Console Windows mặc định là cp1252: `print` tiếng Việt ném UnicodeEncodeError. Chỗ chết tệ nhất là ngay
+    # sau khi đã commit tài khoản giám thị -> mật khẩu vừa sinh ra biến mất, phải xoá tài khoản mới seed lại
+    # được. Ép UTF-8 trước khi in bất cứ thứ gì.
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError):   # stream bị thay bằng thứ không reconfigure được
+            pass
     sys.exit(main())
