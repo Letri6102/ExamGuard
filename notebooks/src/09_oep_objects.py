@@ -149,6 +149,29 @@ import urllib.request
 
 import cv2
 
+# Hai ô "Mã dùng chung" ở đầu notebook ghi eg_common.py vào thư mục làm việc. Bỏ qua chúng (hay chạy ô lẻ từ
+# giữa notebook) thì import dưới hỏng với ModuleNotFoundError trống nghĩa — nói thẳng phải làm gì.
+_common = next((d for d in (Path.cwd(), Path("/kaggle/working"), Path("/content")) if (d / "eg_common.py").exists()),
+               None)
+if _common is None:  # tìm rộng hơn: có người tải eg_common.py lên thành Kaggle Dataset rồi Add Data
+    for _root in (Path("/kaggle/input"), Path("/kaggle")):
+        if _root.is_dir():
+            _hit = next(iter(sorted(_root.glob("*/eg_common.py")) + sorted(_root.glob("*/*/eg_common.py"))), None)
+            if _hit is not None:
+                _common = _hit.parent
+                print("Tìm thấy eg_common.py ở", _common)
+                break
+if _common is None:
+    raise SystemExit(
+        "DỪNG: chưa có eg_common.py trong thư mục làm việc.\n"
+        "Trên Kaggle: cuộn lên ĐẦU notebook. Ngay sau ô `!pip ... install` có HAI ô bắt đầu bằng\n"
+        "  %%writefile feature_schema.json\n"
+        "  %%writefile eg_common.py\n"
+        "Chạy cả hai ô đó (chúng chỉ ghi file, chạy xong trong 1 giây), rồi chạy lại ô này.\n"
+        "Nhanh nhất là Run All (Ctrl+F9) — ô này phụ thuộc vào chúng nên chạy lẻ từ giữa notebook sẽ luôn lỗi.")
+if str(_common) not in sys.path:
+    sys.path.insert(0, str(_common))
+
 from eg_common import browser_frame
 
 BLAZE = RUN / "blaze_face_short_range.tflite"
