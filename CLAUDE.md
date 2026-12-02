@@ -133,7 +133,11 @@ risk < 0,7 × ngưỡng.
 
 Không có mô hình nào trong repo (`backend/models/.gitkeep`). Hệ thống chạy đủ chức năng mà không có mô hình: thiếu
 YOLO → bỏ phân tích vật thể; thiếu/không hợp lệ fusion → dùng luật. Mô hình sinh ra từ `notebooks/`:
-`02_yolo_proctor` → `proctor_yolo.onnx`, `03_fusion_mil` → `fusion_gru.onnx`.
+`02_yolo_proctor` → `proctor_yolo.onnx`, `03_fusion_mil` → `fusion_gru.onnx`. Cả hai notebook này chạy được trên
+Kaggle lẫn Colab; trên Kaggle thì OEP mount sẵn (notebook 03 bỏ hẳn bước tải 12 GB và khóa API), file ra nằm ở
+`/kaggle/working` nên **phải Save Version**, và `proctor_yolo.onnx` / `keystroke_windows.parquet` /
+`oep_features_v2_<mã>.npz` được tìm cả trong `/kaggle/input` qua `find_input` — tải lên thành dataset là dùng được
+ngay, không chép tay. Đặc trưng OEP đã trích đáng tải lên lại: trích lại mất 30–60 phút.
 
 Notebook 09 đo **khoảng cách miền** của YOLO: notebook 02 huấn luyện trên COCO/Open Images *mô phỏng* mờ mặt,
 còn 09 chạy nó trên khung OEP thật đã qua đúng `browser_frame`. Nhãn ở **mức khung** (lớp nào có trong khung +

@@ -21,8 +21,20 @@
 # lại theo người. **Chỉ xuất `fusion_gru.onnx` khi mô hình hơn luật trên OEP**; không đạt thì file mang tên
 # `fusion_gru.KHONG_TRIEN_KHAI.onnx` và server từ chối nạp. Khi được nạp, điểm cuối = max(luật, mô hình đã hiệu chỉnh).
 #
-# **Kết quả:** mỗi lần chạy ghi vào một thư mục mới `MyDrive/examguard/fusion_v2/<thời điểm>/`, không ghi đè lần chạy trước.
+# **Kết quả:** mỗi lần chạy ghi vào một thư mục mới `fusion_v2/<thời điểm>/`, không ghi đè lần chạy trước.
 # Cuối notebook có ô **"TÓM TẮT"** để sao chép gửi đi.
+#
+# **Chạy được trên cả Kaggle và Colab.**
+#
+# | | Kaggle | Colab |
+# |---|---|---|
+# | OEP | **mount sẵn read-only**, không tải 12 GB, không cần khóa API — chỉ cần *+ Add Input* bộ `raajanwankhade/oep-dataset` | tải từ Kaggle một lần rồi lưu lên Drive |
+# | File ra | `/kaggle/working/` — **nhớ Save Version**, thư mục này bị xoá khi phiên kết thúc | `MyDrive/examguard/` |
+# | Phải bật trước | *Settings → Accelerator → GPU* **và *Internet → On*** (pip + tải BlazeFace) | runtime GPU |
+# | `proctor_yolo.onnx` | *+ Add Input → Upload* thành một dataset (để Private) | đặt trong `MyDrive/examguard/` |
+#
+# **Trên Kaggle, đặc trưng OEP đã trích (`oep_features_v2_<mã>.npz`) cũng mất khi phiên kết thúc.** Lần chạy sau tải
+# file đó lên thành dataset rồi Add Input là bỏ được 30–60 phút trích lại — ô mục 2 tự tìm trong `/kaggle/input`.
 #
 # Thời gian: trích đặc trưng OEP ~30–60 phút (chỉ lần đầu), sau đó huấn luyện và đánh giá chéo trên GPU.
 
@@ -36,6 +48,8 @@ import json
 import math
 import os
 import random
+import socket
+import sys
 import time
 from pathlib import Path
 
@@ -43,24 +57,77 @@ import numpy as np
 import pandas as pd
 import torch
 
+# eg_common.py và feature_schema.json do HAI ô `%%writefile` ở đầu notebook ghi ra. Chạy lẻ ô này từ giữa notebook
+# (hoặc quên Run All) là thiếu chúng, nên tìm luôn cả các dataset đã Add Input trên Kaggle.
+_common = next((d for d in (Path.cwd(), Path("/kaggle/working"), Path("/content")) if (d / "eg_common.py").exists()),
+               None)
+if _common is None and Path("/kaggle/input").is_dir():
+    _hit = next(iter(sorted(Path("/kaggle/input").glob("*/eg_common.py"))
+                     + sorted(Path("/kaggle/input").glob("*/*/eg_common.py"))), None)
+    if _hit is not None:
+        _common = _hit.parent
+        print("Tìm thấy eg_common.py ở", _common)
+if _common is None:
+    raise SystemExit(
+        "DỪNG: chưa có eg_common.py trong thư mục làm việc.\n"
+        "Cuộn lên ĐẦU notebook: ngay sau ô `!pip ... install` có HAI ô bắt đầu bằng\n"
+        "  %%writefile feature_schema.json\n"
+        "  %%writefile eg_common.py\n"
+        "Chạy cả hai (chỉ ghi file, xong trong 1 giây) rồi chạy lại ô này. Nhanh nhất là Run All (Ctrl+F9).")
+if str(_common) not in sys.path:
+    sys.path.insert(0, str(_common))
+
 from eg_common import (DIM, EPISODES, FEATURES, FLAG_SCORE, MOD_OF, MOD_SLICES, MODALITIES, SCALES, SCHEMA, WINDOW_S,
                        YoloOnnx, audio_window, bootstrap_ap_diff, browser_frame, build_fusion_model, check_onnx_parity,
                        cut_at_fpr, export_fusion_onnx, face_window, flag_threshold_at_fpr, head_pose, hybrid_score,
                        make_synthetic_sessions, model_input, rule_score_matrix, set_onnx_metadata, summarize,
                        with_benign_background)
 
-OUT = Path("/content/examguard")
-try:
-    from google.colab import drive
-    drive.mount("/content/drive")
-    OUT = Path("/content/drive/MyDrive/examguard")
-except Exception as e:
-    print("Không mount được Drive:", e)
+ON_KAGGLE = Path("/kaggle/working").is_dir() or Path("/kaggle/input").is_dir()
+
+if ON_KAGGLE:
+    OUT = Path("/kaggle/working")
+    DATA = OUT / "data"
+    try:    # BlazeFace tải trong lúc chạy; tắt mạng là mục 2 chết giữa đường sau khi đã cài xong thư viện
+        socket.create_connection(("storage.googleapis.com", 443), timeout=8).close()
+    except OSError:
+        raise SystemExit(
+            "DỪNG: Kaggle đang TẮT Internet, không tải được BlazeFace.\n"
+            "Bật ở panel bên phải: Settings -> Internet -> On (Kaggle đòi xác thực số điện thoại), rồi Run All lại.")
+    print("Nền tảng: Kaggle. NHỚ Save Version trước khi đóng phiên — /kaggle/working bị xoá khi phiên kết thúc.")
+else:
+    OUT = Path("/content/examguard")
+    try:
+        from google.colab import drive
+
+        drive.mount("/content/drive")
+        OUT = Path("/content/drive/MyDrive/examguard")
+    except Exception as e:
+        print("Không mount được Drive:", e, "-> file ra nằm ở", OUT, "và MẤT khi runtime chết.")
+    DATA = Path("/content/data") if Path("/content").exists() else Path("data")
+
 OUT.mkdir(parents=True, exist_ok=True)
 RUN_DIR = OUT / "fusion_v2" / time.strftime("%Y%m%d-%H%M%S")
 RUN_DIR.mkdir(parents=True, exist_ok=True)
-DATA = Path("/content/data") if Path("/content").exists() else Path("data")
 DATA.mkdir(parents=True, exist_ok=True)
+
+
+def find_input(fname: str):
+    """Tìm một file đầu vào: thư mục kết quả trước, rồi các dataset đã Add Input trên Kaggle.
+
+    `/kaggle/input` là read-only nhưng onnxruntime, numpy và pyarrow đều đọc trực tiếp được — không cần chép tay.
+    """
+    if (OUT / fname).exists():
+        return OUT / fname
+    if Path("/kaggle/input").is_dir():
+        for pat in (f"*/{fname}", f"*/*/{fname}", f"*/*/*/{fname}"):
+            hit = next(iter(sorted(Path("/kaggle/input").glob(pat))), None)
+            if hit is not None:
+                return hit
+    return None
+
+
+print("Thư mục kết quả:", RUN_DIR)
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 SEED = 0
 rng = np.random.default_rng(SEED)
@@ -71,6 +138,13 @@ print("Thiết bị:", DEV, "| đầu vào mô hình:", DIM, "chiều")
 
 # %% [markdown]
 # ## 1. OEP: tải từ Kaggle một lần, lưu trên Google Drive
+#
+# **Trên Kaggle thì bỏ qua toàn bộ phần này** — bấm *+ Add Input*, tìm `raajanwankhade/oep-dataset`, Add. Bộ dữ liệu
+# mount sẵn read-only ở `/kaggle/input/oep-dataset`, không tải 12 GB, không cần khóa API. Ô dưới tự nhận ra và nhảy
+# thẳng tới bước đếm người. (Bản trên Kaggle là **bản đăng lại của người thứ ba, License: Unknown**; bản chính thức ở
+# `cvlab.cse.msu.edu/oep-dataset.html` và phải trích dẫn Atoum et al. khi viết bài.)
+#
+# Phần dưới đây dành cho **Colab**:
 # - **Lần đầu:** cần khóa Kaggle. Cách dễ nhất: Kaggle → ảnh đại diện → Settings → API → **Generate New Token**, bấm nút
 #   sao chép mã `KGAT_...`, rồi dán vào ô nhập hiện ra khi chạy ô dưới (ô nhập ẩn ký tự) và Enter.
 #   Cách khác: thêm secret tên `KAGGLE_API_TOKEN` ở biểu tượng 🔑 bên trái Colab (bật "Notebook access"), hoặc để trống
@@ -94,6 +168,15 @@ DRIVE_DATA = OUT.parent / "examguard_data"  # MyDrive/examguard_data khi đã mo
 DRIVE_OEP = DRIVE_DATA / "oep"
 DRIVE_OK = str(OUT).startswith("/content/drive")
 OEP_DIR = DATA / "oep"
+
+if ON_KAGGLE and USE_OEP:   # bộ dữ liệu đã mount sẵn: tìm thư mục chứa gt.txt thay vì tải về
+    hit = next(iter(sorted(Path("/kaggle/input").rglob("gt.txt"))), None)
+    if hit is None:
+        raise SystemExit(
+            "DỪNG: chưa Add Input bộ OEP. Panel bên phải -> '+ Add Input' -> ô tìm kiếm gõ 'oep-dataset'"
+            " -> chọn 'raajanwankhade/oep-dataset' -> Add. Rồi chạy lại ô này.")
+    OEP_DIR = hit.parent.parent     # .../<bộ dữ liệu>/subjectN/gt.txt -> .../<bộ dữ liệu>
+    print("OEP mount sẵn ở:", OEP_DIR)
 
 
 def _keep(name: str) -> bool:
@@ -187,6 +270,12 @@ if USE_OEP and not any(OEP_DIR.rglob("gt.txt")):
 subjects = sorted({p.parent for p in OEP_DIR.rglob("gt.txt")}) if USE_OEP else []
 USE_OEP = USE_OEP and len(subjects) > 0
 print("OEP:", len(subjects), "người", "(TẮT — chỉ dùng dữ liệu tổng hợp)" if not USE_OEP else "")
+if subjects:   # nhánh âm thanh chỉ có nếu bản đăng lại giữ cả .wav; thiếu thì masks[audio]=0, không phải lỗi
+    n_wav = sum(1 for s in subjects for _ in s.glob("*.wav"))
+    n_cam = sum(1 for s in subjects for f in s.glob("*1.avi") if f.is_file())
+    print(f"  video webcam: {n_cam} file | âm thanh: {n_wav} file")
+    if n_wav == 0:
+        print("  ⚠️ Không có .wav — nhánh âm thanh sẽ trống (mask audio = 0). Ghi rõ điều này khi báo cáo.")
 if subjects:
     print("Ví dụ gt.txt:", (subjects[0] / "gt.txt").read_text()[:200])
 
@@ -259,10 +348,14 @@ import cv2
 BLAZE = DATA / "blaze_face_short_range.tflite"
 if USE_OEP and not BLAZE.exists():
     urllib.request.urlretrieve("https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite", BLAZE)
-YOLO_ONNX = OUT / "proctor_yolo.onnx"  # từ notebook 02
-HAS_YOLO = YOLO_ONNX.exists()
+YOLO_ONNX = find_input("proctor_yolo.onnx")  # từ notebook 02; trên Kaggle là dataset đã Add Input
+HAS_YOLO = YOLO_ONNX is not None
 if USE_OEP and not HAS_YOLO:
-    print("CẢNH BÁO: không có", YOLO_ONNX, "→ thiếu nhánh vật thể, mô hình sẽ KHÔNG đủ điều kiện triển khai.")
+    print("CẢNH BÁO: không tìm thấy proctor_yolo.onnx (đã tìm", OUT, "và /kaggle/input)."
+          " Thiếu nhánh vật thể thì điều kiện 'có YOLO' ở mục 7 KHÔNG đạt, mô hình sẽ không được triển khai.")
+    print("  Trên Kaggle: '+ Add Input' -> tab Upload -> tải file lên thành một dataset (để Private).")
+else:
+    print("Mô hình vật thể:", YOLO_ONNX)
 EXTRACT_VERSION = "v2.1"
 
 
@@ -370,7 +463,9 @@ if USE_OEP:
     fp = hashlib.sha256(json.dumps([EXTRACT_VERSION, SCHEMA["features"], sorted(GT.items())], sort_keys=True).encode())
     if HAS_YOLO:
         fp.update(YOLO_ONNX.read_bytes())
-    cache = OUT / f"oep_features_v2_{fp.hexdigest()[:12]}.npz"
+    cache_name = f"oep_features_v2_{fp.hexdigest()[:12]}.npz"
+    # Trích đặc trưng mất 30–60 phút và /kaggle/working bị xoá cuối phiên, nên nhận cả bản đã tải lên làm dataset.
+    cache = find_input(cache_name) or (OUT / cache_name)
     if cache.exists():
         with np.load(cache, allow_pickle=False) as z:
             oep_sessions = [{"id": str(i), "X": z[f"X{k}"], "y": z[f"y{k}"], "kind": z[f"kind{k}"], "tier": "mid",
@@ -383,6 +478,7 @@ if USE_OEP:
             r = extract_oep(s, yolo)
             if r:
                 oep_sessions.append(r)
+        cache = OUT / cache_name    # /kaggle/input read-only: luôn ghi vào thư mục kết quả
         np.savez_compressed(cache, ids=np.array([s["id"] for s in oep_sessions]),
                             **{f"{f}{k}": s[f] for k, s in enumerate(oep_sessions) for f in ("X", "y", "kind")})
     print(len(oep_sessions), "phiên OEP; tỉ lệ cửa sổ gian lận:",
@@ -400,7 +496,7 @@ if USE_OEP:
 # (notebook 01: B cho bình thường; T/FT cho chép câu trả lời LLM) nếu có file `keystroke_windows.parquet`.
 
 # %%
-KS = OUT / "keystroke_windows.parquet"
+KS = find_input("keystroke_windows.parquet") or (OUT / "keystroke_windows.parquet")
 KFEATS = [f for f in FEATURES if MOD_OF[f] == "keystroke"]
 if KS.exists():
     kw = pd.read_parquet(KS)
@@ -786,6 +882,9 @@ if DEPLOY_OK:
     print("ĐƯỢC triển khai. Chép file này vào ExamGuard/backend/models/fusion_gru.onnx:", onnx_path)
 else:
     print("KHÔNG triển khai: giữ luật ngưỡng. Đừng đổi tên file này để chép vào server (server cũng sẽ từ chối).")
+if ON_KAGGLE:
+    print("\nKaggle: bấm Save Version NGAY — /kaggle/working (gồm cả", cache_name if USE_OEP else "file ONNX",
+          ") mất khi phiên kết thúc.")
 
 # %% [markdown]
 # ## 8. Ngưỡng theo hạng máy (C5)
