@@ -118,7 +118,8 @@ class FusionScorer:
     """ONNX: inputs x[1,D], h[1,H] -> prob[1,1], h_out[1,H], gates[1,M] (mức đóng góp từng phương thức)."""
     name = "fusion"
 
-    def __init__(self, path: Path, spec: FeatureSpec):
+    def __init__(self, path: Path, spec: FeatureSpec, allow_unvalidated: bool = False,
+                 cut_override: float | None = None):
         import onnxruntime as ort
 
         self.sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
@@ -130,11 +131,18 @@ class FusionScorer:
         if isinstance(dim, int) and dim != spec.dim:
             raise ValueError(f"Mô hình nhận {dim} chiều nhưng schema có {spec.dim}")
         meta = self.sess.get_modelmeta().custom_metadata_map
-        if meta.get("deploy_ok") != "1":
+        # deploy_ok=1 nghĩa là notebook 03 đã chứng minh mô hình hơn luật ngưỡng trên OEP. Chỉ chế độ thử mới được
+        # bỏ qua, và khi đó model_cut cũng không có nên phải lấy từ cấu hình — con số đó KHÔNG đến từ đánh giá nào.
+        self.validated = meta.get("deploy_ok") == "1"
+        if not self.validated and not allow_unvalidated:
             raise ValueError("Mô hình chưa qua đánh giá triển khai (thiếu deploy_ok=1); chạy lại notebook 03")
         self.cut = float(meta.get("model_cut", "nan"))
         if not 0 < self.cut < 1:
-            raise ValueError("model_cut trong metadata phải nằm trong (0, 1)")
+            if self.validated or cut_override is None:
+                raise ValueError("model_cut trong metadata phải nằm trong (0, 1)")
+            self.cut = float(cut_override)
+            if not 0 < self.cut < 1:
+                raise ValueError("FUSION_MODEL_CUT phải nằm trong (0, 1)")
         if meta.get("features", ",".join(spec.names)) != ",".join(spec.names):
             raise ValueError("Thứ tự đặc trưng của mô hình khác feature_schema.json; chạy lại notebook 03")
         self.hidden = int(ins["h"].shape[-1])
@@ -162,11 +170,17 @@ class FusionScorer:
         return max(rule_score, model_score), reasons, h_out
 
 
-def load_scorer(path: Path, spec: FeatureSpec):
+def load_scorer(path: Path, spec: FeatureSpec, allow_unvalidated: bool = False,
+                cut_override: float | None = None):
     if path and Path(path).exists():
         try:
-            s = FusionScorer(path, spec)
-            log.info("Dùng mô hình hợp nhất %s (hidden=%d)", path, s.hidden)
+            s = FusionScorer(path, spec, allow_unvalidated, cut_override)
+            if s.validated:
+                log.info("Dùng mô hình hợp nhất %s (hidden=%d, model_cut=%.6f)", path, s.hidden, s.cut)
+            else:
+                log.warning("CHẾ ĐỘ THỬ: nạp %s dù THIẾU deploy_ok=1. Mô hình này CHƯA chứng minh được là hơn bộ "
+                            "luật ngưỡng trên OEP, và model_cut=%.4f lấy từ FUSION_MODEL_CUT chứ không phải từ "
+                            "notebook 03. Không dùng cấu hình này cho kỳ thi thật.", path, s.cut)
             return s
         except Exception as e:  # noqa: BLE001
             log.warning("Không nạp được mô hình hợp nhất (%s); dùng luật ngưỡng", e)

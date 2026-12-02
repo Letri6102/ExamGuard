@@ -72,6 +72,11 @@ class Settings:
     warn_on_flag: bool
     warning_cooldown_seconds: int
 
+    # Chế độ thử — TẮT mặc định, ĐỪNG bật trên máy chạy thi thật
+    dev_quick_login: bool           # mở POST /api/auth/dev-login: vào thẳng phiên thi, không cần mã dự thi
+    fusion_allow_unvalidated: bool  # nạp fusion_gru.onnx dù THIẾU deploy_ok=1 (notebook 03 chưa chứng minh hơn luật)
+    fusion_model_cut: float         # ngưỡng hiệu chỉnh thay thế khi metadata không có model_cut
+
     schema: dict = field(default_factory=dict)
 
     @property
@@ -149,6 +154,9 @@ def load_settings() -> Settings:
         candidate_warnings=_env("CANDIDATE_WARNINGS", True, bool),
         warn_on_flag=_env("WARN_ON_FLAG", True, bool),
         warning_cooldown_seconds=_env("WARNING_COOLDOWN_SECONDS", 30, int),
+        dev_quick_login=_env("DEV_QUICK_LOGIN", False, bool),
+        fusion_allow_unvalidated=_env("FUSION_ALLOW_UNVALIDATED", False, bool),
+        fusion_model_cut=_env("FUSION_MODEL_CUT", 0.5, float),
         schema=json.loads(SCHEMA_PATH.read_text(encoding="utf-8")),
     )
     s.evidence_dir.mkdir(parents=True, exist_ok=True)

@@ -4,6 +4,7 @@ import CandidateLogin from "./pages/candidate/CandidateLogin";
 import Done from "./pages/candidate/Done";
 import FaceRegCallback from "./pages/candidate/FaceRegCallback";
 import Precheck from "./pages/candidate/Precheck";
+import QuickLogin from "./pages/candidate/QuickLogin";
 import TakeExam from "./pages/candidate/TakeExam";
 import AttemptDetail from "./pages/proctor/AttemptDetail";
 import Collusion from "./pages/proctor/Collusion";
@@ -33,6 +34,7 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Home />} />
       <Route path="/exam/login" element={<CandidateLogin />} />
+      <Route path="/exam/quick" element={<QuickLogin />} />
       <Route path="/exam/check" element={<Precheck />} />
       <Route path="/exam/facereg-callback" element={<FaceRegCallback />} />
       <Route path="/exam/take" element={<TakeExam />} />

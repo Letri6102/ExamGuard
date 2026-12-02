@@ -62,7 +62,8 @@ class Pipeline:
     def __init__(self, settings: Settings, bus=None, hub: Hub | None = None):
         self.s = settings
         self.spec = FeatureSpec(settings.schema)
-        self.scorer = load_scorer(settings.fusion_model, self.spec)
+        self.scorer = load_scorer(settings.fusion_model, self.spec, settings.fusion_allow_unvalidated,
+                                  settings.fusion_model_cut)
         self.detector = load_detector(settings.yolo_model, settings.yolo_classes)
         self.bus = bus or InMemoryBus(settings.frame_queue_max)
         self.hub = hub or Hub()
