@@ -152,7 +152,12 @@ model = YOLO("yolo11n.pt")  # khởi tạo từ trọng số COCO
 res = model.train(data=str(EXPORT / "dataset.yaml"), imgsz=IMGSZ, epochs=EPOCHS, batch=64, seed=SEED, patience=15,
                   project=str(WORK / "runs"), name="proctor", exist_ok=True, mosaic=1.0, degrees=5, hsv_v=0.5, fliplr=0.5)
 best = Path(res.save_dir) / "weights" / "best.pt"
-print(best)
+# Giữ cả .pt: ONNX không tinh chỉnh lại được, mà notebook 09 cần tinh chỉnh từ ĐÚNG trọng số này
+# (khởi tạo lại từ yolo11n.pt sẽ là mô hình khác, so sánh thành vô nghĩa).
+import shutil
+
+shutil.copy(best, OUT / "proctor_yolo.pt")
+print(best, "->", OUT / "proctor_yolo.pt")
 
 # %% [markdown]
 # ## 5. Đánh giá theo lớp, và theo độ phân giải thấp (mô phỏng máy yếu / mạng chậm)

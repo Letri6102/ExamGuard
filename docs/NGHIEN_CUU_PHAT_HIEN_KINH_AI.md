@@ -119,17 +119,28 @@ Không có kính AI waveguide thật thì **không thể sinh dữ liệu positi
 false positive, không đo được detection rate. Mô phỏng/render không thay thế được vì chính hiện tượng cần đo
 (tán sắc bậc nhiễu xạ của một cách tử cụ thể) phụ thuộc thông số vật lý của từng model kính.
 
-Giá tham khảo (12/2026, các nguồn lệch nhau, cần kiểm tra lại khi mua):
+**Tiêu chí sống còn khi chọn: phải là waveguide NHIỄU XẠ.** Dấu vết rainbow của bài báo, và cả đặc trưng tán sắc
+của đề xuất 5.1, chỉ sinh ra từ cách tử nhiễu xạ. Quang học birdbath (XREAL) hay module chiếu đơn mắt (Halliday)
+**không sinh ra dấu vết nào** — mua về là không tái lập được gì.
 
-| Thiết bị | Giá | Ghi chú |
-|---|---|---|
-| **Even Realities G1 / G2** | ~499–599 USD (G1 có nguồn nói đã ngừng bán; G2 ~599 USD) | **Waveguide thật** — chính là model cho detection rate cao nhất trong bài báo. Lựa chọn số 1 nếu mua 1 cái. Tròng thuốc +150 USD. |
-| **Rokid Glasses** | ~599 USD | Waveguide **+ có camera** → khớp đúng threat model của ExamGuard (camera chụp màn hình → AI trả lời). |
-| **Halliday** | ~489–499 USD | Rẻ nhất có hiển thị, nhưng dùng **module chiếu đơn mắt, KHÔNG phải waveguide** → không sinh ra rainbow pattern. Không dùng để tái lập bài báo. |
-| Rokid AI Glasses Style | ~299–329 USD | **Không có hiển thị.** Không dùng được. |
+Giá kiểm tra lại 02/12/2026, các nguồn lệch nhau, vẫn nên xác nhận trước khi mua:
 
-**Khuyến nghị:** mua **1 Even Realities G2** (tái lập bài báo) + **1 Rokid Glasses** (threat model thật, có camera).
-Khoảng 1.200 USD. Nếu chỉ được 1 cái: Rokid Glasses, vì có cả waveguide và camera.
+| Thiết bị | Giá | Quang học | Camera | Ghi chú |
+|---|---|---|---|---|
+| **★ Rokid Glasses (RV101)** | **~16,99 triệu ₫** | **Waveguide nhiễu xạ** (micro-LED đơn sắc xanh JBD Hummingbird Mini II, 2 mắt, ~1.500 nit) | **12 MP** | **Mua được trong nước, chính hãng, BH 12 tháng.** Khớp threat model nhất: camera chụp đề + waveguide hiển thị đáp án. Có **bán gọng kính cận rời** → thu được ca "kính AI + tròng thuốc". Đơn sắc xanh ⇒ cách tử một bước (~520 nm), đúng giả định mô hình ở notebook 06 mục 7 hơn waveguide full-color 3 lớp. |
+| Even Realities G2 | ~599 USD + ship + thuế | Waveguide nhiễu xạ | Không | Cùng họ model cho detection rate cao nhất trong bài báo. Không bán trong nước. Tròng thuốc +150 USD. |
+| Meta Ray-Ban Display | ~799 USD / 749 GBP | Waveguide | Có | **Không mua được**: hàng cực hạn chế, mới chỉ US/UK/CA/EU. Đừng chờ. |
+| Halliday | ~489–499 USD | **Module chiếu đơn mắt** | Không | Không sinh rainbow pattern. Không dùng để tái lập bài báo. |
+| XREAL Air / One | ~299–599 USD | **Birdbath, không phải waveguide** | Không | **Bẫy mua hàng**: rẻ, phổ biến, nhưng không có cách tử ⇒ vô dụng cho hướng này. |
+| Rokid AI Glasses Style, Ray-Ban Meta thường | ~8,99 triệu ₫ trở lên | **Không có hiển thị** | Có | Không có gì để phát hiện bằng quang học (vẫn là thiết bị gian lận qua camera + loa). |
+
+**Khuyến nghị:** **1 Rokid Glasses RV101 mua trong nước** là đủ cho giai đoạn 1 — bài báo cần nhiều model để so
+sánh *thiết bị*, còn ta cần chứng minh *phương pháp*, trên một thiết bị khớp threat model. Mua thêm gọng cận rời
+cho ca khó nhất (G4).
+
+**Trước khi tiêu ~17 triệu:** nhà bán lẻ uỷ quyền trong nước có máy demo. Mang laptop đã mở
+`tools/glasses_capture/index.html` (chạy cục bộ, không gửi gì ra mạng) ra cửa hàng, xin quay **một** bộ chế độ B
+với AR tắt → trả lời được câu đắt nhất (`hl_sat` có tách được không, G5/G7) trước khi quyết mua.
 
 ### 2.5 Việc làm được ngay, không cần kính
 
@@ -355,6 +366,8 @@ Hiệu quả răn đe thật, và **tạo ra nhãn**: những phiên bị yêu c
 
 ## 6. Lộ trình đề xuất
 
+> Danh sách những chỗ **chưa biết** (G1–G20) và thứ tự việc cho buổi thử phần cứng: **mục 8**.
+
 **Giai đoạn 0 — công cụ và notebook ĐÃ DỰNG XONG, còn lại là thu dữ liệu**
 
 | Thành phần | File | Trạng thái |
@@ -412,7 +425,82 @@ Việc còn lại của giai đoạn 0:
 
 ---
 
-## 8. Nguồn
+## 8. GAP hiện tại — chốt ngày 02/12/2026
+
+Danh sách những chỗ **chưa biết**, để buổi thử có kính AI + webcam 720p (dự kiến tuần 08–14/12/2026) nhắm đúng vào
+chúng. Cột cuối nói buổi đó có trả lời được hay không: những GAP ghi "Không" cần việc khác, đừng kỳ vọng một buổi
+thử giải quyết hết.
+
+### 8.1 Dữ liệu
+
+| # | GAP | Vì sao chặn | Buổi 720p trả lời? |
+|---|---|---|---|
+| **G1** | **Không có một mẫu positive nào.** Chưa có kính AI waveguide trong tay | Mọi ô `detect_rate` của notebook 05/06/07 để trống; ba notebook hiện chỉ chạy được nửa negative | **Có** (1 thiết bị, 1 người) |
+| **G2** | **Không tồn tại bộ dữ liệu công khai nào** về người đeo kính AI gắn nhãn để phát hiện. Tìm lại 02/12/2026: bài báo mẫu không công bố 180 clip; SUPERGLASSES là ảnh **chụp bằng** kính (benchmark VQA, ngược hướng); bộ "Smartglasses" trên Roboflow Universe thực chất gắn nhãn biển báo/xe máy tiếng Indonesia; các survey chỉ liệt kê dataset **góc nhìn người đeo** (Aria Digital Twin, HoloAssist) | Không có baseline ngoài để so, không đánh giá chéo được. Mọi số đo sẽ là nội bộ, n nhỏ — **phải báo cáo đúng như vậy** | **Không** |
+| **G3** | **Chưa thu negative có hệ thống**: 3–5 người, kính thường + mắt thường, 4 điều kiện đèn, chế độ A ×2 + chế độ B ×1 mỗi tổ hợp | Không có mẫu số thì không có con số FP nào, kể cả khi đã có positive | **Một phần** — buổi đó phải thu negative của **cùng người, cùng đèn, cùng webcam** |
+| **G4** | **Chưa có FP tách riêng cho người đeo kính thuốc** (theo độ kính, theo lớp phủ) | Điều kiện **chặn triển khai** ở mục 7. Rokid có bán gọng kính cận rời nên thu được ca "kính AI + tròng thuốc" | **Một phần** |
+
+### 8.2 Phần cứng camera — đây là cái buổi thử nhắm vào
+
+| # | GAP | Vì sao chặn | Buổi 720p trả lời? |
+|---|---|---|---|
+| **G5** | **Sàn độ phân giải chưa biết.** Ước lượng: webcam 720p, FoV ngang ~65°, khoảng cách 60 cm → vùng tròng kính chỉ **~85 × 50 px**; bài báo quét bằng điện thoại ở gần nên có thể đang làm việc với diện tích pixel **gấp 20–50 lần** | Ba phương pháp chịu đựng khác nhau theo **bản chất tín hiệu**, và thứ tự này **chưa được đo**: nb05 cần *cấu trúc không gian* (phân mảnh optical flow) nên hỏng trước; 5.1 cần *màu* (thuộc tính từng pixel) nên bền hơn; 5.2 cần *vị trí một điểm sáng* nên bền nhất | **Có** — và 720p đúng là ca xấu nhất, nên buổi này có giá trị cao nhất ở đây |
+| **G6** | **Chưa biết có khoá được AWB/AEC** trên webcam rẻ (`applyConstraints` với `whiteBalanceMode: "manual"`, `exposureMode`) | Nếu không khoá được, phép **vi sai** của 5.1 (khung tắt trừ khung bật, cách nhau 180 ms) bị cân bằng trắng tự động làm hỏng — hỏng cả phương pháp, không chỉ giảm độ chính xác | **Có**, đo trong một phút |
+| **G7** | **Chưa biết `hl_sat` còn lại bao nhiêu** sau khi qua lấy mẫu chroma 4:2:0 của JPEG/webcam và bộ khử nhiễu của webcam rẻ | `hl_sat` là đặc trưng **mạnh nhất** của 5.1 (thử tổng hợp: 0,00 gương vs 0,82 nhiễu xạ). Nếu webcam nén mất bão hoà thì toàn bộ 5.1 phải thiết kế lại | **Có** |
+| **G8** | **Công cụ thu chưa ghi thông số camera.** `tools/glasses_capture/index.html` hiện không lưu `track.getSettings()` / `getCapabilities()`, cũng không lưu số pixel đo được của vùng tròng kính | Dữ liệu thu về **không gắn được với độ phân giải thật** → mất phần lớn giá trị của buổi 720p, vì không vẽ được đường độ nhạy theo số pixel | **Việc phải làm TRƯỚC buổi thử** |
+
+### 8.3 Phương pháp
+
+| # | GAP | Vì sao chặn | Buổi 720p trả lời? |
+|---|---|---|---|
+| **G9** | **Sáu chỗ bài báo bỏ trống** (mục 2.3) đã phơi thành tham số ở notebook 05 nhưng **chưa chốt được giá trị nào**, nhất là `CLIP_FRAC` | Cần positive mới quét được ROC; không có giá trị thì không so sánh được với bài báo | **Có** (sơ bộ, n = 1 thiết bị) |
+| **G10** | **`REGION_REL` là sàn phát hiện cứng của 5.1** và đường độ nhạy ở notebook 06 mục 7b có vách đúng tại đó — chưa biết vách đó nằm ở đâu theo **pixel thật** | Dưới sàn thì 5.1 không phát hiện được gì, bất kể ngưỡng đặt ra sao | **Có** |
+| **G11** | **5.2 chỉ chạy khi màn hình AR bật** → phải thu **cả hai** trạng thái `ar_display`. Thêm nữa, Rokid dùng micro-LED **đơn sắc xanh**, nên eye glow chỉ có một màu — chưa biết điều đó làm 5.2 dễ hơn (màu rất đặc thù) hay khó hơn (chỉ một kênh màu mang tin) | 5.1 + 5.2 được thiết kế để phủ cả hai trạng thái AR; nếu 5.2 yếu thì trạng thái "AR đang bật" mất một nửa bằng chứng | **Có** |
+| **G12** | **Mô hình cách tử một bước** ở notebook 06 mục 7 chỉ là ước lượng hình học bậc một, không phải mô phỏng quang học của waveguide thật | Mọi con số góc (m = −1 ở −8°…−78°) đều từ mô hình này. Rokid đơn sắc xanh làm giả định *mạnh hơn* (cách tử thiết kế cho ~520 nm, một bước) nhưng vẫn chưa kiểm chứng với cách tử thật | **Một phần** |
+| **G13** | **Chưa có công trình nào** trả lời "phát hiện người đang đeo near-eye display **từ hành vi nhìn**" (đề xuất 5.3) — các bài về vergence/gaze trong HMD đều **giả định đã biết** người đó đeo HMD | Đây là khoảng trống học thuật, và cũng là phần ta chưa làm gì | **Không** |
+
+### 8.4 Cò súng "đổi kính giữa giờ" (ý tưởng 02/12/2026, chưa viết thành mục 5.7)
+
+Ý tưởng: thay vì quét lặp lại ngẫu nhiên giữa giờ (tốn, cắt ngang bài làm), chỉ quét lại **khi trạng thái kính
+đổi**. Cò súng bền phải là "trạng thái kính trước và sau một quãng mặt vắng khỏi khung khác nhau", **không** phải
+"thấy đúng động tác tháo kính" — nghiêng người ra ngoài khung 2 giây là thoát, mà khung chỉ lấy 1 fps.
+
+| # | GAP |
+|---|---|
+| **G14** | Chưa có đặc trưng `eyewear_state` nào, và **chưa biết tỉ lệ nền**: thí sinh bình thường đổi kính bao nhiêu lần một phiên? (đo được trên đúng ≥ 100 phiên sạch mà `TIER_THRESHOLDS` đã đòi, không phát sinh buổi thu riêng) |
+| **G15** | **Bằng chứng hiện không dùng được để phán kính**: khung gửi lên server bị pixel hóa cả khuôn mặt xuống **6×8 pixel** (`frontend/src/monitor/face.ts::blurredFrame`) → vùng mắt còn ~2×2 px. Quyết định chính sách **còn treo**: (a) chỉ gửi **số** (trạng thái trước/sau + mốc thời gian), hay (b) mở rộng hợp đồng riêng tư cho phép **crop vùng mắt không pixel hóa tại đúng khoảnh khắc đổi trạng thái**. Lựa chọn (b) đặt ảnh mặt rõ lên đĩa, trái nguyên tắc "dữ liệu thô không rời máy thí sinh" hiện hành → phải ghi vào tài liệu và nói trước với thí sinh |
+| **G16** | **Đường vòng chưa bịt được**: đeo kính AI từ đầu, quét luôn với kính AI và màn hình AR **tắt** → không có "đổi trạng thái" nào để bắt. Cò súng **không thay được** quét quang học; lúc đó chính lần quét phải phân biệt kính AI với kính thường, tức là 5.1 (chạy cả khi AR tắt), còn 5.2 thất bại |
+| **G17** | Không được cộng điểm rủi ro cho việc tháo kính (người viễn thị tháo kính đọc gần là bình thường; lau kính cũng vậy) — thiết kế đúng là **cò súng**, điểm rủi ro đến từ **kết quả lần quét lại**. Chưa viết thành luật/đặc trưng nào nên chưa có gì để kiểm chứng |
+
+### 8.5 Tích hợp và đạo đức
+
+| # | GAP |
+|---|---|
+| **G18** | **Chưa nối vào pipeline** (giai đoạn 2), và điều kiện tiên quyết vẫn là số FP trên ≥ 100 phiên sạch **thật** mỗi hạng máy |
+| **G19** | **Chưa có mẫu đồng thuận bằng văn bản** và chưa có chính sách lưu trữ có thời hạn cho ảnh mặt thu được. **Cần trước khi thu người thật, kể cả buổi thử tuần tới** |
+| **G20** | Chưa quyết **camera dưới sàn thì xử lý thế nào trong sản phẩm**. Hướng đúng đã có sẵn khuôn mẫu: đo năng lực camera ở precheck, dưới sàn thì **tắt phương thức** đó qua `masks[modality]` trong `risk.py` — không đoán, không hạ ngưỡng. Chưa cài, chưa đo |
+
+### 8.6 Thứ tự việc cho buổi thử 720p
+
+Làm **trước** buổi thử: G8 (ghi thông số camera vào công cụ thu) và G19 (mẫu đồng thuận). Thiếu G8 thì buổi thử mất
+phần lớn giá trị.
+
+Trong buổi, theo đúng thứ tự này — hết thời gian thì mất phần ít giá trị nhất:
+
+1. **Chế độ B** (cặp khung tắt/bật mẫu sáng) với kính AI, **AR tắt** → `hl_sat`. Đây là câu hỏi đắt nhất: G5, G6, G7, G10.
+2. **Chế độ B** với **cùng người**, kính thường và mắt thường, **cùng đèn, cùng webcam** → mẫu số cho G3.
+3. **Chế độ A** (quay đầu 20 s) với AR **bật** → 5.2 (G11) và tái lập bài báo (G9).
+4. Lặp bước 1–2 ở 2–3 điều kiện đèn khác.
+5. Nếu có gọng kính cận: kính AI **kèm tròng thuốc** (G4).
+
+Ghi lại cho mỗi lần thu: `track.getSettings()` (độ phân giải thật), có khoá được AWB/AEC không, khoảng cách
+mặt–camera, model webcam, và trạng thái `ar_display`.
+
+**Khác người, khác đèn, hoặc khác webcam giữa positive và negative là mô hình học sang thứ khác, không phải học kính.**
+
+---
+
+## 9. Nguồn
 
 - [No Guide, No Cheat: Detecting Smart Glasses via AR Optical Signatures (HotMobile '26)](https://dl.acm.org/doi/pdf/10.1145/3789514.3792055) · [Scholars@Duke](https://scholars.duke.edu/publication/1817198)
 - [Demo: Catch Smart Glasses If You Scan: Robot-Controlled vs. UI-Guided (HotMobile '26)](https://dl.acm.org/doi/10.1145/3789514.3796255)
@@ -427,3 +515,5 @@ Việc còn lại của giai đoạn 0:
 - [SoF (Specs on Faces) dataset](https://sites.google.com/view/sof-dataset) · [Diverse Dataset for Eyeglasses Detection: Extending FFHQ](https://www.ncbi.nlm.nih.gov/pmc/articles/PMC11645010/)
 - [Everyone Is Making Smart Glasses Now (UploadVR)](https://www.uploadvr.com/everyone-is-making-smart-glasses-now/) · [Even Realities G1 specs](https://lenscript.com/glasses/even-realities-g1) · [Halliday review (Engadget)](https://www.engadget.com/wearables/halliday-glasses-review-ambitious-smart-glasses-with-frustrating-flaws-130000207.html)
 - [Combined Flicker-banding and Moire Removal for Screen-Captured Images (arXiv)](https://arxiv.org/pdf/2602.01559) — cơ chế banding do rolling shutter × PWM, dùng cho 5.4
+- Tìm dataset (02/12/2026, **không có bộ nào dùng được** — xem G2): [SUPERGLASSES benchmark](https://arxiv.org/pdf/2602.22683) (ảnh chụp *bằng* kính) · [Smart Glasses for Ubiquitous Computing: A Layered Survey](https://arxiv.org/pdf/2611.23534) (bảng dataset góc nhìn người đeo) · [bộ "Smartglasses" trên Roboflow Universe](https://universe.roboflow.com/skripsiaplikasinew/smartglasses-pdfjp) (gắn nhãn biển báo Indonesia, không dùng được) · [Full-colour 3D holographic AR displays with metasurface waveguides (Nature 2024)](https://www.nature.com/articles/s41586-024-07386-0) (dữ liệu đo trên nguyên mẫu, xin qua email)
+- Phần cứng (02/12/2026): [Rokid Glasses — VR&AR Wiki](https://vrarwiki.com/wiki/Rokid_Glasses) · [Rokid Glasses specs (arcompare)](https://www.arcompare.com/ar-glasses/rokid-glasses/) · bán trong nước: [CellphoneS](https://cellphones.com.vn/kinh-thong-minh-ai-ar-rokid-glasses-rv101.html), [Hoàng Hà Mobile](https://hoanghamobile.com/kinh-camera/kinh-thong-minh-rokid-glasses-rv101), [DroidShop (nhà bán lẻ uỷ quyền, có gọng cận rời)](https://www.droidshop.vn/san-pham/gong-kinh-can-kinh-rokid-glasess/) · [Even Realities G2 giá niêm yết](https://idevice.com/smart-glasses/even-realities/roadmap?view=price) · [Meta Ray-Ban Display 799 USD](https://engadget.com/wearables/meta-ray-ban-display-glasses-offer-an-ar-display-for-799-002921925.html) · [tồn kho cực hạn chế](https://pcgamer.com/hardware/due-to-extremely-limited-inventory-metas-smart-glasses-with-a-display-wont-be-shipping-outside-the-us-anytime-soon)

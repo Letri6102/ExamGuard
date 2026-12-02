@@ -135,6 +135,16 @@ Không có mô hình nào trong repo (`backend/models/.gitkeep`). Hệ thống c
 YOLO → bỏ phân tích vật thể; thiếu/không hợp lệ fusion → dùng luật. Mô hình sinh ra từ `notebooks/`:
 `02_yolo_proctor` → `proctor_yolo.onnx`, `03_fusion_mil` → `fusion_gru.onnx`.
 
+Notebook 09 đo **khoảng cách miền** của YOLO: notebook 02 huấn luyện trên COCO/Open Images *mô phỏng* mờ mặt,
+còn 09 chạy nó trên khung OEP thật đã qua đúng `browser_frame`. Nhãn ở **mức khung** (lớp nào có trong khung +
+đếm người) chứ không phải hộp — đó là lựa chọn đúng chứ không phải cắt bớt, vì `risk.py` chỉ tiêu thụ `obj_*` dưới
+dạng một xác suất cho cả khung, và chỉ `obj_person_extra` cần hộp (mà cũng chỉ để đếm ≥ 2 người sau NMS). OEP
+**không có** nhãn vật thể — nhãn sinh ra ở notebook này là nhãn của nhóm, phải nói rõ vậy khi viết bài. Notebook
+này chạy được trên Kaggle (OEP mount sẵn ở `/kaggle/input`, không phải tải 12 GB) và trên Colab. Bộ OEP trên
+Kaggle là **bản đăng lại của người thứ ba, License: Unknown**; bản chính thức ở `cvlab.cse.msu.edu/oep-dataset.html`.
+Phần tinh chỉnh cần `proctor_yolo.pt` (notebook 02 nay tự chép ra cạnh file ONNX) — tinh chỉnh từ `yolo11n.pt` là
+mô hình khác nên so sánh AP sẽ vô nghĩa, và notebook 09 từ chối làm thế.
+
 Notebook 08 là bản chạy **không cần trông** của cả nhánh nhịp gõ (cùng thí nghiệm với notebook 01): hàng đợi 72 job,
 mỗi job một file JSON trong `keystroke_overnight/jobs-<dấu vân tay dữ liệu>/`. Tên thư mục **không** mang dấu thời gian —
 đó chính là điều kiện để "chạy lại = tiếp tục" (ngược với `fusion_v2/<thời điểm>/` của notebook 03, nơi mỗi lần chạy phải
@@ -173,7 +183,8 @@ pipeline — việc đó là giai đoạn 2, và điều kiện tiên quyết l�
   production** để giai đoạn 2 đưa được sang `frontend/src/monitor/` mà không phải cài lại.
 
 Bối cảnh, phản biện bài báo mẫu, so sánh các phương pháp khác và lộ trình: `docs/NGHIEN_CUU_PHAT_HIEN_KINH_AI.md`.
-Đọc file đó trước khi đề xuất gì về hướng này.
+Đọc file đó trước khi đề xuất gì về hướng này. **Mục 8** của nó là danh sách GAP (G1–G20) — những chỗ hiện *chưa
+biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu mới thì cập nhật đúng dòng GAP đó, đừng viết lại mục.
 
 ### Những phần còn lại
 
