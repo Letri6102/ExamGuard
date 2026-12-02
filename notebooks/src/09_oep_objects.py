@@ -262,6 +262,10 @@ print(f"Tổng {len(frames)} khung, {len({f['subject'] for f in frames})} ngư�
 # `/kaggle/input/*/*/`. `/kaggle/input` là read-only, nhưng onnxruntime đọc trực tiếp được. Có cả
 # `proctor_yolo.pt` thì tải lên cùng dataset luôn — mục 7 cần nó để tinh chỉnh.
 #
+# Dò không ra (dataset nằm sâu hơn, tên khác) thì **không sửa code**: panel Input bên phải → chuột phải file →
+# *Copy file path*, dán phần **thư mục** vào `MODEL_DIRS` ở đầu ô. Khi dò hỏng, ô này in ra mọi file `.onnx`/`.pt`
+# nó thấy trong `/kaggle/input` để biết đường dẫn thật.
+#
 # Ô này vừa lấy **xác suất theo nhóm** (đúng cái server dùng, qua `yolo_summarize` nên **có NMS trước khi đếm
 # người thứ hai**) vừa lấy **hộp thô** để dành cho phần tinh chỉnh tuỳ chọn ở mục 7.
 
@@ -272,16 +276,28 @@ import onnxruntime as ort
 
 from eg_common import YOLO_GROUPS, letterbox, nms, yolo_summarize
 
+# Thư mục chứa mô hình, thử theo đúng thứ tự này TRƯỚC khi dò tự động. Dataset nằm chỗ lạ thì thêm vào đây:
+# trên Kaggle, panel Input bên phải -> chuột phải file -> Copy file path, rồi dán phần THƯ MỤC vào danh sách.
+MODEL_DIRS = [
+    "/kaggle/input/datasets/lcngtr/proctor-yolo",
+    "/kaggle/input/proctor-yolo",
+    "/kaggle/input/proctor_yolo",
+]
+
+
 def find_model(fname: str):
-    """Tìm file mô hình: thư mục kết quả trước, rồi các dataset đã Add Data trên Kaggle.
+    """Tìm file mô hình: MODEL_DIRS -> thư mục kết quả -> dò các dataset đã Add Data trên Kaggle.
 
     `/kaggle/input` là read-only nhưng onnxruntime và ultralytics đọc trực tiếp được, nên **không cần chép tay**
     sang `/kaggle/working`.
     """
+    for d in MODEL_DIRS:
+        if (Path(d) / fname).exists():
+            return Path(d) / fname
     if (OUT / fname).exists():
         return OUT / fname
     if Path("/kaggle/input").is_dir():
-        for pat in (f"*/{fname}", f"*/*/{fname}"):
+        for pat in (f"*/{fname}", f"*/*/{fname}", f"*/*/*/{fname}"):
             hit = next(iter(sorted(Path("/kaggle/input").glob(pat))), None)
             if hit is not None:
                 return hit
@@ -290,10 +306,15 @@ def find_model(fname: str):
 
 YOLO_ONNX = find_model("proctor_yolo.onnx")
 if YOLO_ONNX is None:
+    if Path("/kaggle/input").is_dir():
+        print("Các file .onnx/.pt thấy được trong /kaggle/input:")
+        for p in sorted(Path("/kaggle/input").rglob("*.onnx")) + sorted(Path("/kaggle/input").rglob("*.pt")):
+            print("   ", p)
     raise SystemExit(
         "DỪNG: không tìm thấy proctor_yolo.onnx.\n"
         "- Đã có file sẵn: trên Kaggle bấm '+ Add Input' -> tab Upload, tải file lên thành một dataset (để"
-        " Private), rồi chạy lại ô này. Ô này tự tìm trong /kaggle/input nên KHÔNG phải chép tay đi đâu.\n"
+        " Private), rồi chạy lại ô này. Ô này tự tìm trong /kaggle/input nên KHÔNG phải chép tay đi đâu;"
+        " nếu danh sách in ở trên có file thì chép thư mục của nó vào MODEL_DIRS.\n"
         "- Chưa có mô hình: chạy notebook 02 trước (bản mới chạy được trên Kaggle, ghi ra /kaggle/working).")
 print("Mô hình vật thể:", YOLO_ONNX)
 
