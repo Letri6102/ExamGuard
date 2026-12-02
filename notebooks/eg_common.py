@@ -901,28 +901,77 @@ def set_onnx_metadata(path: str, meta: dict) -> None:
 # Dùng chung cho notebook 01 (thí nghiệm lẻ) và 08 (chạy luân phiên xuyên đêm) — giữ một bản duy nhất.
 VI_LABEL = {("normal", "1"): "B", ("normal", "2"): "P", ("normal", "3"): "T", ("attack", "2"): "FP", ("attack", "3"): "FT"}
 VI_DRIVE_FOLDER = "https://drive.google.com/drive/folders/1NdT6VrEq26uF2DigYAlRVg1wT-xFlSHT"
+VI_USERS_EXPECTED = 45     # bài gốc có 45 người; thấy ít hơn là TẢI THIẾU, không phải tập con có chủ ý
+# Bản đã "Add shortcut to Drive" — đọc trực tiếp, không qua gdown nên không có giới hạn số file.
+VI_DRIVE_COPIES = ("/content/drive/MyDrive/examguard/Attack4", "/content/drive/MyDrive/Attack4")
 EN_REPO_URL = "https://github.com/ijcb-2024/keystroke-llm-plagiarism"
 
 
-def download_keystroke_datasets(data_dir) -> tuple[Path, Path]:
+def _run(cmd, **kw) -> None:
+    """Chạy lệnh ngoài, nuốt cả lỗi "không có lệnh" — vòng chạy xuyên đêm không được chết vì thiếu gdown/git."""
+    import subprocess
+
+    try:
+        subprocess.run(cmd, check=False, **kw)
+    except OSError as e:
+        print("⚠️ Không chạy được", cmd[0], ":", e)
+
+
+def download_keystroke_datasets(data_dir, vi_local=None) -> tuple[Path, Path]:
     """Tải bộ tiếng Việt (Dong et al., ICTAI 2026) và tiếng Anh (Kundu et al., IJCB 2024) vào `data_dir`.
 
     Trả về `(vi_dir, en_dir)`. Chạy lại được: phần nào đã có thì bỏ qua. **Không raise** — chỉ in cảnh báo,
-    để vòng chạy xuyên đêm không chết vì Drive hết lượt tải hay Git LFS hết băng thông.
+    để vòng chạy xuyên đêm không chết vì Drive hết lượt tải hay Git LFS hết băng thông. Người gọi phải tự
+    kiểm tra số người nhận được (xem `VI_USERS_EXPECTED`): hàm này in ra, không chặn.
+
+    **Cái bẫy đã thực sự xảy ra (đêm 2026-12-02):** `gdown` trước 6.1 chỉ lấy được **50 file đầu** của một
+    thư mục Drive rồi thoát với mã 0 — không lỗi, không cảnh báo ở tầng shell. Bộ tiếng Việt có ~2 file/người
+    nên cả đêm chỉ train trên `User1`…`User21` thay vì 45 người. Colab cài sẵn gdown cũ và
+    `pip install gdown` thấy "đã có" nên **không** nâng cấp: phải `pip install --upgrade gdown`.
+    Đường chắc chắn nhất là mở `VI_DRIVE_FOLDER` -> "Add shortcut to Drive" một lần, rồi hàm này đọc thẳng
+    từ Drive đã mount (`VI_DRIVE_COPIES`), không qua gdown.
     """
-    import subprocess
     import zipfile
 
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     vi_dir, en_repo, en_dir = data_dir / "Attack4", data_dir / "keystroke-llm-plagiarism", data_dir / "en"
-    if not any(vi_dir.glob("User*")):
-        subprocess.run(["gdown", "--folder", VI_DRIVE_FOLDER, "-O", str(vi_dir)], check=False)
-    if not any(vi_dir.glob("User*")):
+
+    def vi_users(d) -> int:
+        """Số thư mục người thật sự có file JSON — không đếm thư mục rỗng do tải dở."""
+        return sum(1 for p in Path(d).glob("User*") if p.is_dir() and any(p.glob("*.json")))
+
+    # 1) Bản có sẵn trên Drive đã mount (sau "Add shortcut to Drive"): không qua gdown, không giới hạn file.
+    if vi_users(vi_dir) < VI_USERS_EXPECTED:
+        for cand in ([vi_local] if vi_local else []) + list(VI_DRIVE_COPIES):
+            if cand and vi_users(cand) > vi_users(vi_dir):
+                print(f"Dùng bộ tiếng Việt có sẵn trên Drive: {cand} ({vi_users(cand)} người)")
+                vi_dir = Path(cand)
+                break
+
+    # 2) Vẫn thiếu thì tải bằng gdown — cảnh báo trước nếu phiên bản còn giới hạn 50 file.
+    if vi_users(vi_dir) < VI_USERS_EXPECTED:
+        try:
+            import gdown
+
+            print("gdown", gdown.__version__)
+            if tuple(int(x) for x in gdown.__version__.split(".")[:2]) < (6, 1):
+                print("⚠️ gdown < 6.1 chỉ tải 50 file đầu của thư mục Drive và KHÔNG báo lỗi."
+                      " Chạy `pip install --upgrade gdown`, khởi động lại runtime, xóa", vi_dir, "rồi tải lại.")
+        except Exception as e:
+            print("Không đọc được phiên bản gdown:", e)
+        _run(["gdown", "--folder", VI_DRIVE_FOLDER, "-O", str(vi_dir)])
+
+    n_vi = vi_users(vi_dir)
+    print(f"Bộ tiếng Việt: {n_vi}/{VI_USERS_EXPECTED} người tại {vi_dir}")
+    if n_vi == 0:
         print("⚠️ Chưa có bộ tiếng Việt. Mở", VI_DRIVE_FOLDER, '-> "Add shortcut to Drive" rồi chép vào', vi_dir)
+    elif n_vi < VI_USERS_EXPECTED:
+        print(f"⚠️ THIẾU {VI_USERS_EXPECTED - n_vi} người — gần như chắc chắn do gdown cũ dừng ở 50 file."
+              " Số đo trên phần dữ liệu này KHÔNG so sánh được với bản đủ.")
     if not en_repo.exists():
-        subprocess.run(["git", "clone", "--depth", "1", EN_REPO_URL, str(en_repo)], check=False)
-        subprocess.run(["git", "lfs", "pull"], cwd=en_repo, check=False)
+        _run(["git", "clone", "--depth", "1", EN_REPO_URL, str(en_repo)])
+        _run(["git", "lfs", "pull"], cwd=en_repo)
     zips = sorted((en_repo / "Datasets").glob("*.zip")) if (en_repo / "Datasets").is_dir() else []
     for z in zips:
         if z.stat().st_size < 1000:
@@ -935,6 +984,10 @@ def download_keystroke_datasets(data_dir) -> tuple[Path, Path]:
             f.extractall(target)
     if not zips:
         print("⚠️ Chưa có bộ tiếng Anh trong", en_repo / "Datasets")
+    got = sorted(p.name for p in en_dir.iterdir()) if en_dir.is_dir() else []
+    print("Bộ tiếng Anh:", ", ".join(got) if got else "(chưa có)")
+    if got and not any("buffalo" in g.lower() for g in got):
+        print("⚠️ Thiếu phần Buffalo — bộ 'en' sẽ gần như chỉ còn SBU (free vs chép đoạn văn cho sẵn).")
     return vi_dir, en_dir
 
 

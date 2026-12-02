@@ -9,20 +9,22 @@
 # 1. **Luân phiên, không tuần tự.** Hàng đợi xếp theo *seed ngoài, cấu hình trong*: xong seed 0 cho **mọi** cấu hình
 #    rồi mới sang seed 1. Mất kết nối lúc 3 giờ sáng vẫn còn một bảng đầy đủ mọi cấu hình, chứ không phải vài cấu
 #    hình xong hẳn và phần còn lại trắng.
-# 2. **Chạy lại = tiếp tục.** Mỗi job ghi một file JSON riêng vào `MyDrive/examguard/keystroke_overnight/jobs/`.
-#    Thư mục kết quả **không** mang dấu thời gian (khác notebook 03): chạy lại ô mục 5 là bỏ qua job đã xong.
-#    Mất kết nối làm mất nhiều nhất **một** job.
+# 2. **Chạy lại = tiếp tục, nhưng chỉ với cùng một bộ dữ liệu.** Mỗi job ghi một file JSON riêng vào
+#    `keystroke_overnight/jobs-<dấu vân tay dữ liệu>/`. Thư mục **không** mang dấu thời gian (khác notebook 03)
+#    nên chạy lại ô mục 5 là bỏ qua job đã xong, mất kết nối chỉ mất nhiều nhất **một** job. Nhưng tên thư mục
+#    **có** mang dấu vân tay của dữ liệu vào (số người, số mẫu, nhãn): tải thêm dữ liệu là mọi job thành job
+#    mới, vì kết quả cũ đo trên dữ liệu khác thì không còn so sánh được — đúng cái đã xảy ra đêm 02/12/2026.
 # 3. **Một job lỗi không làm chết đêm.** Mỗi job có `try/except` + đồng hồ hẹn giờ riêng; lỗi được ghi vào JSON
 #    kèm traceback rồi chạy tiếp job sau.
 #
-# **Lưới thí nghiệm** (3 mô hình × 7 cấu hình × 3 seed = 63 job):
+# **Lưới thí nghiệm** (3 mô hình × 8 cấu hình × 3 seed = 72 job):
 #
 # | Trục | Giá trị | Vì sao |
 # |---|---|---|
 # | Mô hình | `xgb` (đặc trưng tổng hợp), `tcn` (chuỗi), `gru` (chuỗi, nhân quả + max theo thời gian) | `gru` là **đúng dạng server chạy**: điểm từng cửa sổ rồi lấy max, không được xem tương lai |
 # | Cấu hình | riêng `vi`, riêng `en`, `all`, chéo `vi->en`, `en->vi` | tổng quát hóa giữa hai ngôn ngữ |
 # | Nhãn huấn luyện | `B,P,T` và `B,P,T,FP,FT` (chỉ tiếng Việt) | thí nghiệm chống né tránh |
-# | `warmup_s` | 60 và 20 (chỉ `all`) | **notebook 01 dùng 20 s, còn trình duyệt chuẩn hóa theo 60 s đầu.** Chênh này chưa ai đo |
+# | `warmup_s` | 60 và 20 (cho `all` **và** `vi`) | **notebook 01 dùng 20 s, còn trình duyệt chuẩn hóa theo 60 s đầu.** Đo trên `all` thì 81% mẫu là SBU, nên phải có bản chỉ trên `vi` |
 # | seed | 0, 1, 2 | khoảng dao động; notebook 01 chỉ có một seed |
 #
 # **Đầu ra** (`MyDrive/examguard/keystroke_overnight/`): `jobs/*.json` (một job một file, có cả điểm thô),
@@ -33,10 +35,11 @@
 # **Không xuất mô hình.** Nhịp gõ vào hệ thống thật qua mô hình hợp nhất ở notebook 03, không phải một mô hình
 # keystroke riêng; ở đây chỉ chọn cấu hình và lấy số liệu.
 #
-# Thời gian: ~4–6 giờ trên L4 cho cả 63 job (tải dữ liệu lần đầu ~10 phút). `BUDGET_HOURS` dừng sạch trước giờ hẹn.
+# Thời gian: ~4–6 giờ trên L4 cho cả 72 job (tải dữ liệu lần đầu ~10 phút). `BUDGET_HOURS` dừng sạch trước giờ hẹn.
 
 # %%
-!pip -q install gdown xgboost pyarrow
+!pip -q install --upgrade gdown      # BẮT BUỘC --upgrade: Colab cài sẵn gdown cũ, bản < 6.1 lặng lẽ chỉ tải 50 file đầu
+!pip -q install xgboost pyarrow
 !apt-get -qq install -y git-lfs > /dev/null && git lfs install --skip-repo > /dev/null
 
 # %% [markdown]
@@ -50,6 +53,7 @@
 # Sửa `BUDGET_HOURS` cho khớp số giờ bạn định treo máy; các biến còn lại hiếm khi phải đổi.
 
 # %%
+import collections
 import hashlib
 import json
 import os
@@ -63,10 +67,12 @@ import pandas as pd
 import torch
 from sklearn.model_selection import GroupKFold
 
-from eg_common import (FEATURES, MOD_OF, MOD_SLICES, SCALES, bootstrap_ap_diff, download_keystroke_datasets,
-                       keystroke_window_rows, load_english_keystrokes, load_vietnamese_keystrokes, summarize)
+from eg_common import (FEATURES, MOD_OF, MOD_SLICES, SCALES, VI_USERS_EXPECTED, bootstrap_ap_diff,
+                       download_keystroke_datasets, key_timings, keystroke_window_rows,
+                       load_english_keystrokes, load_vietnamese_keystrokes, summarize)
 
 REQUIRE_DRIVE = True       # xem ô chữ ở trên: đặt False chỉ khi cố tình chạy thử, chấp nhận mất kết quả
+REQUIRE_FULL_VI = True     # dừng nếu bộ tiếng Việt chưa đủ 45 người (đêm 02/12/2026 chỉ có 21 — xem mục 2)
 
 OUT, ON_DRIVE = Path("/content/examguard"), False
 try:
@@ -80,8 +86,7 @@ if REQUIRE_DRIVE and not ON_DRIVE:
                      "Chạy lại ô này rồi bấm cho phép, hoặc đặt REQUIRE_DRIVE = False nếu chỉ chạy thử.")
 DATA = Path("/content/data") if Path("/content").exists() else Path("data")
 RUN = OUT / "keystroke_overnight"          # cố định, KHÔNG theo thời điểm — nhờ vậy chạy lại là tiếp tục
-JOBS = RUN / "jobs"
-JOBS.mkdir(parents=True, exist_ok=True)    # tạo luôn cả OUT và RUN
+RUN.mkdir(parents=True, exist_ok=True)     # tạo luôn cả OUT; thư mục job đặt ở mục 2 (cần biết dữ liệu trước)
 
 BUDGET_HOURS = 9.0         # hết giờ thì dừng sạch; chạy lại ô mục 5 để tiếp
 JOB_TIMEOUT_MIN = 25       # một job quá giờ này bị cắt, ghi lỗi, chạy tiếp
@@ -96,14 +101,19 @@ KFEATS = [f for f in FEATURES if MOD_OF[f] == "keystroke"]
 KSCALE = SCALES[MOD_SLICES["keystroke"]]    # lấy từ feature_schema.json, không chép tay
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 print("Thiết bị:", torch.cuda.get_device_name(0) if DEV == "cuda" else "CPU")
-print("Job (một file một job):", JOBS)
+print("Thư mục kết quả:", RUN)
 print("Bảng kết quả:", RUN / "results_keystroke_overnight.csv")
 print("Dữ liệu thô (tạm, không cần giữ):", DATA)
 
 # %% [markdown]
 # ## 2. Dữ liệu
 # Tải hai bộ (bỏ qua nếu đã có) rồi cắt cửa sổ 2 giây cho **từng giá trị `warmup_s`**, cache ra parquet. Nhờ cache,
-# 63 job chỉ cắt cửa sổ đúng 2 lần.
+# 72 job chỉ cắt cửa sổ đúng 2 lần.
+#
+# **Ô này cũng là cổng chặn dữ liệu thiếu.** Lần chạy 02/12/2026 train trọn một đêm trên `User1`…`User21` —
+# 21/45 người — vì `gdown` cũ dừng ở 50 file mà không báo lỗi; bộ tiếng Anh thì mất hẳn phần Buffalo nên 97%
+# mẫu `en` là SBU. Cả hai lỗi đều **không** làm job nào fail, chỉ làm mọi con số nhỏ đi một cách im lặng. Nay
+# `REQUIRE_FULL_VI` dừng hẳn notebook nếu còn thiếu người.
 
 # %%
 VI_DIR, EN_DIR = download_keystroke_datasets(DATA)
@@ -111,6 +121,32 @@ samples = load_vietnamese_keystrokes(VI_DIR) + load_english_keystrokes(EN_DIR)
 assert samples, f"Chưa có dữ liệu nhịp gõ nào trong {DATA}. Xem cảnh báo ở trên."
 meta = pd.DataFrame([{"lang": s["lang"], "user": s["user"], "label": s["label"]} for s in samples])
 print(meta.groupby(["lang", "label"]).agg(samples=("user", "size"), users=("user", "nunique")))
+en_sources = collections.Counter(s.get("source", "?") for s in samples if s["lang"] == "en")
+print("Nguồn tiếng Anh:", dict(en_sources))
+n_vi_users = int(meta[meta.lang == "vi"].user.nunique())
+if n_vi_users < VI_USERS_EXPECTED:
+    msg = (f"Bộ tiếng Việt chỉ có {n_vi_users}/{VI_USERS_EXPECTED} người. Đây là bộ DUY NHẤT có câu trả lời "
+           "LLM thật, nên chạy tiếp là tốn một đêm cho số không so sánh được. Nâng cấp gdown "
+           "(`pip install --upgrade gdown`, khởi động lại runtime) hoặc 'Add shortcut to Drive' cho "
+           "VI_DRIVE_FOLDER, xóa thư mục Attack4 cũ rồi chạy lại ô này. Cố tình chạy thiếu: REQUIRE_FULL_VI = False.")
+    if REQUIRE_FULL_VI:
+        raise SystemExit("DỪNG: " + msg)
+    print("⚠️", msg)
+if "buffalo" not in en_sources:
+    print("⚠️ Thiếu phần Buffalo: bộ 'en' gần như chỉ còn SBU.")
+
+# Dấu vân tay dữ liệu vào. Cơ chế "chạy lại = tiếp tục" nhận job đã xong theo id, nên nếu id không phụ thuộc
+# dữ liệu thì tải thêm người xong chạy lại sẽ **giữ nguyên** kết quả cũ đo trên dữ liệu thiếu — im lặng và sai.
+# Đưa dấu vân tay vào tên thư mục job và tên cache: dữ liệu đổi thì mọi job là job mới, số cũ nằm lại thư mục cũ.
+DATA_SIG = hashlib.sha1(json.dumps({"n": len(samples), "users": sorted(set(meta.user)),
+                                    "labels": sorted(collections.Counter(meta.label).items())},
+                                   sort_keys=True).encode()).hexdigest()[:8]
+JOBS = RUN / f"jobs-{DATA_SIG}"
+JOBS.mkdir(parents=True, exist_ok=True)
+print(f"Dấu vân tay dữ liệu: {DATA_SIG} -> {JOBS}")
+if (RUN / "jobs").is_dir():
+    print("Ghi chú:", RUN / "jobs", "là kết quả của lần chạy trước khi có dấu vân tay"
+          " (đêm 02/12/2026, 21/45 người) — xóa được, không ô nào đọc nó nữa.")
 
 _WIN: dict[int, pd.DataFrame] = {}
 
@@ -119,7 +155,7 @@ def windows(warmup_s: int) -> pd.DataFrame:
     """Cửa sổ 2 giây với đoạn khởi động `warmup_s`; cache trên Drive để lần chạy sau không cắt lại."""
     if warmup_s in _WIN:
         return _WIN[warmup_s]
-    cache = RUN / f"keystroke_windows_w{warmup_s}.parquet"
+    cache = RUN / f"keystroke_windows_{DATA_SIG}_w{warmup_s}.parquet"
     if cache.exists():
         _WIN[warmup_s] = pd.read_parquet(cache)
     else:
@@ -134,7 +170,47 @@ if not legacy.exists():
     windows(20).to_parquet(legacy)              # warmup_s=20: khớp notebook 01
     print("Đã tạo", legacy, "(notebook 03/04 cần)")
 else:
-    print(legacy.name, "đã có — giữ nguyên, không ghi đè")
+    print(legacy.name, "đã có — giữ nguyên, không ghi đè. Nếu file đó sinh ra từ lần tải thiếu dữ liệu thì"
+          " xóa đi rồi chạy lại ô này (notebook 03/04 đọc nó).")
+
+# %% [markdown]
+# ### 2b. Chẩn đoán: FP/FT là né tránh thật hay chỉ là dấu vết của công cụ sinh dữ liệu?
+# Đêm đầu cho hai con số **không thể cùng đúng** theo nghĩa "mô hình học được cách chống né tránh": mô hình
+# chưa từng thấy FP/FT chấm chúng *thấp hơn cả câu thật* (AUC B-vs-FP = 0,03 với `tcn` — tức đảo dấu gần như
+# hoàn hảo), còn khi cho FP/FT vào huấn luyện thì AUC vọt lên 0,99 trong khi điểm của `T` lại **tụt**
+# (tcn: T 0,78 → 0,50). Dáng đó là dáng của một **dấu vết công cụ** — timestamp bị lượng tử hóa, dwell ≤ 0,
+# nhịp quá đều — chứ không phải năng lực phân biệt hành vi.
+#
+# Ô này in bằng chứng để kết luận. Nếu FP/FT lệch khỏi B/P/T ở **độ phân giải đồng hồ** hoặc ở dwell thô, thì
+# con số 0,99 **không được** báo cáo như kết quả chống né tránh — nó chỉ nói "nhận ra file tấn công", và cột
+# `B,P,T,FP,FT` ở mục 6b phải ghi rõ là như vậy.
+
+# %%
+vi_samples = [s for s in samples if s["lang"] == "vi"]
+if vi_samples:
+    print("— Mức sự kiện (timestamp thô, ms):")
+    print(f"{'nhãn':<6}{'mẫu':>6}{'phím':>8}{'dwell p50':>11}{'flight p50':>12}"
+          f"{'dwell<=0':>10}{'t nguyên':>10}{'bước nhỏ nhất':>15}")
+    for lab in ("B", "P", "T", "FP", "FT"):
+        evs = [s["events"] for s in vi_samples if s["label"] == lab]
+        d_all, f_all, t_all = [], [], []
+        for e in evs:
+            d, f, _, _ = key_timings(e)
+            d_all += d
+            f_all += [x for x in f if 0 < x < 5000]
+            t_all += [x[0] for x in e]
+        if not d_all or not f_all:
+            continue
+        t = np.unique(np.asarray(t_all, float))
+        step = float(np.diff(t).min()) if len(t) > 1 else float("nan")
+        print(f"{lab:<6}{len(evs):>6}{len(d_all):>8}{np.median(d_all):>11.1f}{np.median(f_all):>12.1f}"
+              f"{np.mean(np.asarray(d_all) <= 0):>9.1%}{np.mean(np.isclose(t % 1, 0)):>10.1%}{step:>15.3f}")
+    print("\n— Mức cửa sổ (đúng những gì mô hình nhận, warmup 60):")
+    wv = windows(60)
+    wv = wv[wv.lang == "vi"]
+    cols = KFEATS + [c for c in ("_dwell_ms", "_flight_ms") if c in wv.columns]
+    print(wv.groupby("label")[cols].mean().round(3).to_string())
+    print("\nĐọc bảng: cột nào lệch hẳn ở FP/FT mà B/P/T không có -> dấu vết công cụ, không phải né tránh.")
 
 # %% [markdown]
 # ## 3. Ba mô hình
@@ -285,6 +361,7 @@ for model in ("xgb", "tcn", "gru"):
         CONFIGS.append({"model": model, "setting": setting, "train_labels": "B,P,T", "warmup_s": 60})
     CONFIGS.append({"model": model, "setting": "vi", "train_labels": "B,P,T,FP,FT", "warmup_s": 60})  # né tránh
     CONFIGS.append({"model": model, "setting": "all", "train_labels": "B,P,T", "warmup_s": 20})       # ablation khởi động
+    CONFIGS.append({"model": model, "setting": "vi", "train_labels": "B,P,T", "warmup_s": 20})        # ...và trên chính bộ Việt
 
 
 def job_list() -> list[dict]:
@@ -394,6 +471,7 @@ for p in sorted(JOBS.glob("*.json")):
         recs.append({**cols, **r})
 res = pd.DataFrame(recs, columns=["model", "setting", "train_labels", "warmup_s", "seed", "test",
                                  "n", "pos", "auc", "ap", "recall@fpr1%", "recall@fpr5%"])
+res.insert(0, "data_sig", DATA_SIG)
 res.to_csv(RUN / "results_keystroke_overnight.csv", index=False)
 print(len(res), "dòng kết quả ->", RUN / "results_keystroke_overnight.csv")
 if bad:
@@ -434,11 +512,16 @@ if not ev.empty:
 # Nếu 60 s kém hơn rõ rệt thì số của notebook 01 **không** chuyển sang production được như hiện trạng: phải hoặc
 # hạ `warmup_s` trong `features.ts` + `feature_schema.json`, hoặc chấp nhận mức thấp hơn. Chênh trong khoảng dao
 # động giữa các seed thì bỏ qua trục này.
+#
+# **Đọc dòng `vi`, không phải dòng `all`**: 81% mẫu của `all` là SBU (chép đoạn văn cho sẵn), nên `all` gần như
+# chỉ nói về bộ tiếng Anh. Lần chạy 02/12/2026 chỉ có `all` và cho 0,879/0,900/0,892 (20 s) so với
+# 0,881/0,897/0,886 (60 s) — bằng nhau trong dao động seed, nhưng chưa trả lời cho bộ tiếng Việt.
 
 # %%
-abl = res[(res.setting == "all") & (res.train_labels == "B,P,T") & (res.test == "B vs P+T")]
+abl = res[res.setting.isin(["all", "vi"]) & (res.train_labels == "B,P,T") & (res.test == "B vs P+T")]
 if not abl.empty:
-    print(abl.pivot_table(index="warmup_s", columns="model", values="auc", aggfunc=["mean", "std"]).round(3))
+    print(abl.pivot_table(index=["setting", "warmup_s"], columns="model", values="auc",
+                          aggfunc=["mean", "std"]).round(3))
 
 # %% [markdown]
 # ## 7. So sánh có khoảng tin cậy
@@ -481,9 +564,25 @@ lines = [f"Nhịp gõ (C1) — {len(res)} dòng kết quả từ {len({p.stem fo
          f"Dữ liệu: {meta.lang.value_counts().to_dict()} câu trả lời; "
          f"{meta.groupby('lang').user.nunique().to_dict()} người."]
 if not main.empty:
-    best = main.groupby(["setting", "model"]).auc.mean().idxmax()
-    bv = main.groupby(["setting", "model"]).auc.agg(["mean", "std"]).loc[best]
-    lines.append(f"Tốt nhất: {best[1]} / {best[0]} — AUC {bv['mean']:.3f} ± {0 if pd.isna(bv['std']) else bv['std']:.3f}.")
+    # Bảng chính của bài báo là BỘ TIẾNG VIỆT: chỉ bộ đó có câu trả lời LLM thật. Ở bộ tiếng Anh, "T" là
+    # chép một đoạn văn cho sẵn, nên AUC cao ở đó phần lớn là "phát hiện người đang chép chính tả".
+    vi_main = main[main.setting == "vi"]
+    if not vi_main.empty:
+        g = vi_main.groupby("model").auc.agg(["mean", "std"]).sort_values("mean", ascending=False)
+        top_model = g.index[0]
+        r1 = vi_main[vi_main.model == top_model]["recall@fpr1%"].mean()
+        sd = 0 if pd.isna(g["std"].iloc[0]) else g["std"].iloc[0]
+        lines.append(f"Bảng chính (bộ tiếng Việt — bộ duy nhất có câu trả lời LLM thật, "
+                     f"{int(meta[meta.lang == 'vi'].user.nunique())} người): {top_model} — "
+                     f"AUC {g['mean'].iloc[0]:.3f} ± {sd:.3f}, recall@FPR1% {r1:.3f}.")
+        gru = vi_main[vi_main.model == "gru"]
+        if not gru.empty:
+            lines.append(f"Dạng server đang chấm (gru, nhân quả + max theo cửa sổ): AUC {gru.auc.mean():.3f} "
+                         f"— so với {g['mean'].iloc[0]:.3f} của {top_model} trên cùng dữ liệu.")
+    en_main = main[main.setting == "en"]
+    if not en_main.empty:
+        lines.append(f"Bộ tiếng Anh: AUC {en_main.auc.mean():.3f} — nhưng nhãn T ở bộ này là CHÉP ĐOẠN VĂN CHO "
+                     "SẴN, không phải trả lời có LLM. Không dùng làm số headline.")
     for s in ("vi->en", "en->vi"):
         sub = main[main.setting == s]
         if not sub.empty:
@@ -493,10 +592,15 @@ if not ev.empty:
     if {"B vs T", "B vs FT"} <= set(t.index):
         lines.append(f"Né tránh: AUC B-vs-T {t['B vs T']:.3f} -> B-vs-FT {t['B vs FT']:.3f} khi chưa thấy kiểu né tránh.")
 if not abl.empty:
-    a = abl.groupby("warmup_s").auc.mean()
+    av = abl[abl.setting == "vi"]
+    on = "bộ Việt" if not av.empty else "all, 81% là SBU"
+    a = (av if not av.empty else abl).groupby("warmup_s").auc.mean()
     if {20, 60} <= set(a.index):
-        lines.append(f"Đoạn khởi động: AUC {a[20]:.3f} (20 s, như notebook 01) so với {a[60]:.3f} (60 s, như trình duyệt).")
-lines += ["Chưa có: FP/FT chỉ có ở bộ tiếng Việt, nên số chống né tránh không có bản tiếng Anh.",
+        lines.append(f"Đoạn khởi động ({on}): AUC {a[20]:.3f} (20 s, như notebook 01) so với "
+                     f"{a[60]:.3f} (60 s, như trình duyệt).")
+lines += ["Cảnh báo: AUC cao khi huấn luyện CÙNG FP/FT (mục 6b) rất có thể là nhận ra dấu vết công cụ sinh dữ "
+          "liệu tấn công, không phải chống né tránh — xem ô chẩn đoán 2b trước khi báo cáo.",
+          "Chưa có: FP/FT chỉ có ở bộ tiếng Việt, nên số chống né tránh không có bản tiếng Anh.",
           "Chưa có: cả hai bộ đều không phải phiên thi thật, nên KHÔNG suy ra tỉ lệ báo nhầm mức phiên từ đây.",
           "Giấy phép: README của hai repo không ghi license — phải hỏi tác giả trước khi công bố số liệu."]
 print("\n".join("- " + x if i else x for i, x in enumerate(lines)))
@@ -506,6 +610,9 @@ print("\n".join("- " + x if i else x for i, x in enumerate(lines)))
 # - **Tab trình duyệt**: Colab ngắt phiên khi tab đóng hoặc máy ngủ. Trên Colab Pro bật *Runtime → Background
 #   execution*; không có thì để máy không ngủ và giữ tab mở.
 # - **Mất kết nối**: chạy lại các ô mục 1 → 4 (nhanh, dữ liệu đã cache trên Drive) rồi ô mục 5. Mất nhiều nhất một job.
+# - **Tải thiếu dữ liệu mà không có lỗi nào**: đêm 02/12/2026 chạy đủ 63/63 job, 0 lỗi, nhưng chỉ có 21/45
+#   người của bộ tiếng Việt (gdown cũ dừng ở 50 file) và mất hẳn phần Buffalo của bộ tiếng Anh. Nay mục 2 chặn
+#   việc đó. Bài học chung: một đêm "chạy sạch" **không** có nghĩa là dữ liệu vào đã đủ — đọc bảng ở mục 2 trước.
 # - **Hết ngân sách giờ**: `BUDGET_HOURS` chỉ dừng *giữa* hai job, nên tổng thời gian có thể vượt tối đa một job
 #   (≤ `JOB_TIMEOUT_MIN` phút).
 # - **Không có gì đụng tới `backend/models/`.** Nhịp gõ đi vào hệ thống thật qua notebook 03; notebook này chỉ chọn

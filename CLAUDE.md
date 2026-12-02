@@ -135,12 +135,21 @@ Không có mô hình nào trong repo (`backend/models/.gitkeep`). Hệ thống c
 YOLO → bỏ phân tích vật thể; thiếu/không hợp lệ fusion → dùng luật. Mô hình sinh ra từ `notebooks/`:
 `02_yolo_proctor` → `proctor_yolo.onnx`, `03_fusion_mil` → `fusion_gru.onnx`.
 
-Notebook 08 là bản chạy **không cần trông** của cả nhánh nhịp gõ (cùng thí nghiệm với notebook 01): hàng đợi 63 job,
-mỗi job một file JSON trong `MyDrive/examguard/keystroke_overnight/jobs/`. Thư mục kết quả **không** mang dấu thời gian —
+Notebook 08 là bản chạy **không cần trông** của cả nhánh nhịp gõ (cùng thí nghiệm với notebook 01): hàng đợi 72 job,
+mỗi job một file JSON trong `keystroke_overnight/jobs-<dấu vân tay dữ liệu>/`. Tên thư mục **không** mang dấu thời gian —
 đó chính là điều kiện để "chạy lại = tiếp tục" (ngược với `fusion_v2/<thời điểm>/` của notebook 03, nơi mỗi lần chạy phải
-độc lập). Hàng đợi xếp **seed ở vòng ngoài** để mất kết nối giữa đêm vẫn còn bảng đủ mọi cấu hình. Hàm đọc hai bộ dữ liệu
-nhịp gõ nằm trong `eg_common.py` (`download_keystroke_datasets`, `load_vietnamese_keystrokes`,
-`load_english_keystrokes`, `keystroke_window_rows`) để notebook 01 và 08 dùng chung một bản.
+độc lập) — nhưng **có** mang `DATA_SIG` băm từ (số mẫu, danh sách người, số nhãn), nên tải thêm dữ liệu là toàn bộ job
+thành job mới thay vì lặng lẽ giữ kết quả cũ. Hàng đợi xếp **seed ở vòng ngoài** để mất kết nối giữa đêm vẫn còn bảng đủ
+mọi cấu hình. Hàm đọc hai bộ dữ liệu nhịp gõ nằm trong `eg_common.py` (`download_keystroke_datasets`,
+`load_vietnamese_keystrokes`, `load_english_keystrokes`, `keystroke_window_rows`) để notebook 01 và 08 dùng chung một bản.
+
+**Hai cái bẫy dữ liệu đã thực sự làm hỏng một đêm chạy (02/12/2026, 63/63 job xong, 0 lỗi, số liệu vẫn không dùng
+được):** `gdown` trước 6.1 chỉ lấy **50 file đầu** của một thư mục Drive rồi thoát với mã 0, nên bộ tiếng Việt chỉ về
+`User1`…`User21` thay vì 45 người (Colab cài sẵn gdown cũ và `pip install gdown` **không** nâng cấp — phải
+`--upgrade`); và các `.zip` của bộ tiếng Anh còn là con trỏ Git LFS thì phần Buffalo mất hẳn, còn lại 97% là SBU.
+`VI_USERS_EXPECTED` + `REQUIRE_FULL_VI` ở notebook 08 nay chặn cả hai. Lưu ý khi đọc kết quả: nhãn `T` của bộ tiếng Anh
+là **chép một đoạn văn cho sẵn**, không phải trả lời có LLM — AUC cao ở `setting=en`/`all` phần lớn là "phát hiện người
+đang chép chính tả", nên bảng chính của bài báo là `setting=vi`.
 
 ### Nghiên cứu phát hiện kính AI (notebook 05–07 + `tools/`)
 
