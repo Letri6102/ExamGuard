@@ -401,6 +401,17 @@ def evidence_folder(settings: Settings, exam_id: int | None, attempt_id: int) ->
     return (root / f"exam_{int(exam_id)}" / f"attempt_{attempt_id}") if exam_id else (root / f"attempt_{attempt_id}")
 
 
+def clip_dir(settings: Settings, exam_id: int | None, attempt_id: int) -> Path:
+    """Thư mục video đoạn vi phạm của một phiên."""
+    return evidence_folder(settings, exam_id, attempt_id) / "clips"
+
+
+def clip_path(settings: Settings, attempt_id: int, name: str, exam_id: int | None = None) -> Path:
+    if "/" in name or "\\" in name or not name.endswith((".webm", ".mp4")):
+        raise ValueError("bad name")
+    return clip_dir(settings, exam_id, attempt_id) / name
+
+
 def evidence_path(settings: Settings, attempt_id: int, name: str, exam_id: int | None = None) -> Path:
     """Đường dẫn một khung bằng chứng. File cũ nằm ở chỗ phẳng nên vẫn phải tìm cả ở đó."""
     if "/" in name or "\\" in name or not name.endswith(".jpg"):

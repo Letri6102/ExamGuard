@@ -222,8 +222,19 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
 
 ## Nguyên tắc thiết kế không được vi phạm
 
-- **Dữ liệu thô không rời máy thí sinh.** Rời máy chỉ có: 54 số/2 giây, JPEG 320px đã **pixel hóa mặt ngay trên máy**,
-  ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm). Không gửi video, âm thanh, hay nội dung phím.
+- **Dữ liệu thô không rời máy thí sinh — trừ đoạn vi phạm.** Luồng chạy liên tục vẫn chỉ có: 54 số/2 giây, JPEG
+  320px đã **pixel hóa mặt ngay trên máy**, ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm).
+  **Ngoại lệ có chủ đích:** khi phát hiện dấu hiệu bất thường, máy thí sinh gửi thêm một đoạn **video ~±10 giây,
+  KHÔNG làm mờ mặt** (`monitor/videoclip.ts` → `POST /api/exam/clip`, bật/tắt bằng `EVIDENCE_VIDEO`). Lý do:
+  khung 320px mặt pixel hóa 6×8 **không đủ để giám thị kết luận** đúng người hay đúng hành vi, mà kết luận lại là
+  việc của giám thị — bằng chứng không xem được thì không phải bằng chứng. Đánh đổi: đoạn đó là **dữ liệu sinh
+  trắc học**, nên (a) chỉ sinh ra khi có sự kiện, không quay cả buổi, (b) mỗi lần xem/tải ghi `AuditLog`,
+  (c) trang đăng nhập thí sinh phải nói rõ điều này — đừng sửa câu đó thành "video không được gửi đi". **Âm thanh
+  vẫn không bao giờ rời máy**, kể cả trong video (chỉ ghi track hình).
+- **Việc ghi video nằm ở máy thí sinh, không phải server.** Server không nhận luồng camera nào cả, nên không có
+  cách nào tự quay; nó chỉ nhận, lưu và phục vụ lại. Vì vậy chi phí tính theo **số vi phạm**, không theo thời
+  lượng bài thi. `videoclip.ts` cắt thành đoạn 5 giây độc lập thay vì ghép một file — mảnh WebM sau không tự phát
+  được, ghép ẩu ra video vỡ hình, thứ tệ nhất cho một bằng chứng.
 - **Nhịp gõ được bảo vệ trước khi gửi**: chuẩn hóa theo 60 giây đầu + lượng tử hóa + nhiễu Laplace
   (`privatize`, `PRIVATE_KEYSTROKE_FEATURES`); đường cong privacy–utility ở notebook 04.
 - **Hệ thống chỉ hỗ trợ — giám thị kết luận.** Không có thao tác nào tự khóa bài, kể cả khi risk tối đa. Mất mạng chỉ

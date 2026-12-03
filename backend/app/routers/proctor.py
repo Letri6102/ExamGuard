@@ -20,7 +20,7 @@ from ..models import (
     Attempt, Candidate, Exam, FeatureWindow, Flag, IdentityCheck, Registration, SessionEvent, SessionReview, User,
 )
 from ..security import audit, decode_token, require_staff
-from ..services.pipeline import evidence_path
+from ..services.pipeline import clip_dir, clip_path, evidence_path
 
 router = APIRouter(prefix="/api/proctor", tags=["proctor"])
 
@@ -207,7 +207,8 @@ def exam_evidence(exam_id: int, _: User = Depends(require_staff), db: Session = 
         out.append({"id": a.id, "pseudonym": a.pseudonym, "candidate_code": c.code, "full_name": c.full_name,
                     "status": a.status, "peak": a.risk_peak, "tier": a.device_tier,
                     "warnings": w, "warning_total": sum(w.values()),
-                    "flags": fl, "frames": sum(len(f["evidence"]) for f in fl)})
+                    "flags": fl, "frames": sum(len(f["evidence"]) for f in fl),
+                    "clips": _clips_of(db, a.id)})
     out.sort(key=lambda r: (-r["frames"], -r["warning_total"], -r["peak"]))
     return out
 
@@ -265,6 +266,24 @@ def _zip_evidence(db: Session, settings, exam: Exam | None, items: list[tuple]) 
                                        "folder": folder, "frames": frames})
                 if stats["truncated"]:
                     break
+            clips = _clips_of(db, att.id)
+            a_man["clips"] = []
+            for c in clips:
+                try:
+                    cp = clip_path(settings, att.id, c["file"], exam_id)
+                except ValueError:
+                    continue
+                if not cp.exists():
+                    stats["missing"] += 1
+                    continue
+                data = cp.read_bytes()
+                if total + len(data) > ZIP_MAX_BYTES:
+                    stats["truncated"] = True
+                    break
+                total += len(data)
+                stats["clips"] = stats.get("clips", 0) + 1
+                z.writestr(f"{base}/video/{c['file']}", data)
+                a_man["clips"].append({**c, "path": f"{base}/video/{c['file']}"})
             man["attempts"].append(a_man)
             if stats["truncated"]:
                 break
@@ -273,9 +292,20 @@ def _zip_evidence(db: Session, settings, exam: Exam | None, items: list[tuple]) 
         z.writestr("DOC_TRUOC_KHI_DUNG.txt",
                    "BẰNG CHỨNG GIÁM SÁT THI — ExamGuard\r\n"
                    "\r\n"
-                   "Đây KHÔNG phải video. Mỗi file .jpg là một khung ảnh rời, rộng 320 px, **khuôn mặt đã được\r\n"
-                   "pixel hóa ngay trên máy thí sinh trước khi gửi đi** — hệ thống không bao giờ nhận video hay\r\n"
-                   "âm thanh. Khung lấy khoảng 1 khung/giây, trong quãng ±10 giây quanh thời điểm bị phát hiện.\r\n"
+                   "Gói này có hai loại bằng chứng, ĐỌC KỸ vì chúng khác nhau:\r\n"
+                   "\r\n"
+                   "1) Thư mục co<mã cờ>/ — các file .jpg: khung ảnh RỜI, rộng 320 px, **khuôn mặt đã bị pixel\r\n"
+                   "   hóa ngay trên máy thí sinh**. Khoảng 1 khung/giây trong quãng ±10 giây quanh sự kiện.\r\n"
+                   "   Đây là thứ hệ thống thu liên tục, nên nó cố tình không nhận dạng được mặt.\r\n"
+                   "\r\n"
+                   "2) Thư mục video/ — các file .webm: đoạn video **KHÔNG làm mờ mặt**, chỉ có hình, KHÔNG có\r\n"
+                   "   tiếng. Máy thí sinh chỉ ghi và gửi khi hệ thống phát hiện dấu hiệu bất thường; ngoài\r\n"
+                   "   những lúc đó không có hình ảnh nào rời khỏi máy. Mỗi đoạn là một file tự phát được;\r\n"
+                   "   một vi phạm thường gồm vài phần nối tiếp (xem manifest.json để biết thứ tự).\r\n"
+                   "   Vì đoạn này nhận ra mặt người, hãy xử lý như dữ liệu cá nhân: chỉ chuyển cho người có\r\n"
+                   "   thẩm quyền, không đăng tải, và xóa khi hết nhu cầu.\r\n"
+                   "\r\n"
+                   "Âm thanh KHÔNG BAO GIỜ rời khỏi máy thí sinh, kể cả trong các đoạn video.\r\n"
                    "\r\n"
                    "Tên file: co<mã cờ>_c<mã đoạn>_<giây>.jpg — số giây tính từ lúc thí sinh BẮT ĐẦU làm bài,\r\n"
                    "không phải giờ trong ngày. Thứ tự tên file chính là thứ tự thời gian.\r\n"
@@ -344,6 +374,46 @@ def exam_evidence_zip(exam_id: int, request: Request, user: User = Depends(requi
     data, stats = _zip_evidence(db, request.app.state.settings, exam, items)
     audit(db, request, user, "export_evidence", f"exam:{exam_id}", json.dumps(stats))
     return _zip_response(data, f"bangchung_{_safe(exam.code)}_toan_ky.zip")
+
+
+def _clips_of(db: Session, attempt_id: int) -> list[dict]:
+    """Các đoạn video vi phạm của một phiên, theo thứ tự thời gian."""
+    out = []
+    for e in db.scalars(select(SessionEvent).where(SessionEvent.attempt_id == attempt_id,
+                                                   SessionEvent.kind == "clip_video").order_by(SessionEvent.t)):
+        try:
+            d = json.loads(e.detail_json or "{}")
+        except ValueError:
+            continue
+        if d.get("file"):
+            out.append({"file": d["file"], "t": d.get("t", e.t), "why": d.get("why", ""), "part": d.get("part", 0),
+                        "bytes": d.get("bytes", 0)})
+    out.sort(key=lambda c: (c["t"], c["part"]))
+    return out
+
+
+@router.get("/attempts/{attempt_id}/clips")
+def attempt_clips(attempt_id: int, _: User = Depends(require_staff), db: Session = Depends(get_db)):
+    return _clips_of(db, attempt_id)
+
+
+@router.get("/attempts/{attempt_id}/clips/{name}")
+def attempt_clip(attempt_id: int, name: str, request: Request, user: User = Depends(require_staff),
+                 db: Session = Depends(get_db)):
+    """Phát một đoạn video vi phạm. **Đoạn này không làm mờ mặt**, nên mỗi lần xem đều vào nhật ký."""
+    if not any(c["file"] == name for c in _clips_of(db, attempt_id)):
+        raise HTTPException(404, "Không có đoạn này.")
+    exam_id = db.scalar(select(Registration.exam_id).join(Attempt, Attempt.registration_id == Registration.id)
+                        .where(Attempt.id == attempt_id))
+    try:
+        p = clip_path(request.app.state.settings, attempt_id, name, exam_id)
+    except ValueError:
+        raise HTTPException(404, "Tên không hợp lệ.") from None
+    if not p.exists():
+        raise HTTPException(404, "Đoạn đã bị xóa (quá hạn lưu).")
+    audit(db, request, user, "view_clip", f"attempt:{attempt_id}", name)
+    media = "video/mp4" if name.endswith(".mp4") else "video/webm"
+    return Response(p.read_bytes(), media_type=media, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/exams/{exam_id}/review-queue")

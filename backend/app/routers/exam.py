@@ -5,6 +5,7 @@ import base64
 import binascii
 import json
 import random
+import re
 import time
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -17,6 +18,7 @@ from ..db import get_db
 from ..models import Answer, Attempt, Candidate, Exam, IdentityCheck, PaperItem, Question, Registration, SessionEvent
 from ..security import current_attempt, decode_token
 from ..services.facereg import FaceRegError
+from ..services.pipeline import clip_dir
 from ..services.paper import generate_paper, grade, render_item, to_original
 
 router = APIRouter(prefix="/api/exam", tags=["exam"])
@@ -71,6 +73,7 @@ def state(request: Request, att: Attempt = Depends(current_attempt), db: Session
                      "max": request.app.state.settings.reverify_max_seconds},
         "warnings": {"enabled": request.app.state.settings.candidate_warnings,
                      "cooldown": request.app.state.settings.warning_cooldown_seconds},
+        "video_evidence": request.app.state.settings.evidence_video == "flagged",
         "schema_version": request.app.state.settings.schema["version"],
     }
 
@@ -249,6 +252,40 @@ def submit(request: Request, att: Attempt = Depends(current_attempt), db: Sessio
         _finalize(db, att)
         request.app.state.pipeline.forget(att.id)
     return {"status": att.status}
+
+
+@router.post("/clip")
+async def upload_clip(request: Request, file: UploadFile = File(...), t: float = Form(0.0), why: str = Form(""),
+                      cid: str = Form(""), part: int = Form(0),
+                      att: Attempt = Depends(current_attempt), db: Session = Depends(get_db)):
+    """Nhận một đoạn video vi phạm do MÁY THÍ SINH ghi.
+
+    Server không tự quay được: trong giờ thi nó chỉ nhận đặc trưng và khung JPEG rời, không có luồng camera.
+    Đoạn này **không làm mờ mặt** — đó là chủ đích, để giám thị đối chiếu được đúng người và đúng hành vi.
+    Vì vậy nó chỉ được gửi khi có sự kiện, và mọi lần xem/tải đều ghi `AuditLog`.
+    """
+    s = request.app.state.settings
+    if s.evidence_video != "flagged":
+        raise HTTPException(404, "Kỳ thi không ghi video đoạn vi phạm.")
+    _require_in_progress(db, att)
+    exam_id = db.scalar(select(Registration.exam_id).where(Registration.id == att.registration_id))
+    folder = clip_dir(s, exam_id, att.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    if sum(1 for _ in folder.glob("*.webm")) + sum(1 for _ in folder.glob("*.mp4")) >= s.clips_per_attempt:
+        raise HTTPException(429, "Đã đủ số đoạn cho phiên này.")
+    data = await file.read(s.clip_max_bytes + 1)
+    if not data:
+        raise HTTPException(400, "Đoạn rỗng.")
+    if len(data) > s.clip_max_bytes:
+        raise HTTPException(413, "Đoạn quá lớn.")
+    ext = "mp4" if (file.filename or "").endswith(".mp4") else "webm"
+    safe_cid = re.sub(r"[^A-Za-z0-9_-]+", "", cid)[:24] or "x"
+    name = f"c{safe_cid}_{max(t, 0):09.2f}_p{max(part, 0):02d}.{ext}"
+    (folder / name).write_bytes(data)
+    _event(db, att, "clip_video", {"file": name, "t": round(float(t), 1), "why": str(why)[:32], "part": int(part),
+                                   "bytes": len(data)})
+    db.commit()   # `_event` chỉ add; không commit ở đây thì file nằm trên đĩa mà không ai tìm ra
+    return {"ok": True, "name": name}
 
 
 @router.post("/reverify")

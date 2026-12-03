@@ -12,6 +12,7 @@ import { BrowserGuard, type GuardEvent } from "./browser";
 import { blurredFrame, faceCrop, FaceTracker, pose, type Face } from "./face";
 import { faceWindow, type FaceSample } from "./features";
 import { Transport, type NetStatus } from "./transport";
+import { ClipRecorder } from "./videoclip";
 import { WarningDetector, warningForGuardEvent, WarningPolicy, type WarningCode } from "./warnings";
 
 /** Một cảnh báo cần hiện cho thí sinh (đã qua chính sách thời gian chờ / nâng mức). */
@@ -29,6 +30,7 @@ export type MonitorStatus = {
   lastIdentity: string;
   windowsSent: number;
   degraded: boolean;
+  clipsSent?: number;
 };
 
 type Opts = {
@@ -41,6 +43,7 @@ type Opts = {
   questionArea: () => HTMLElement | null;
   reverify: { min: number; max: number };
   lowTier: boolean;
+  videoEvidence?: boolean;   // kỳ thi có ghi video đoạn vi phạm không (server quyết, xem /api/exam/state)
   onStatus: (s: MonitorStatus) => void;
   onEvent?: (e: GuardEvent) => void;
   onWarning?: (w: CandidateWarning) => void;
@@ -74,6 +77,8 @@ export class ExamMonitor {
   private clipSeq = 0;
   private clipCid = "";
   private clipAt = -1e9;
+  private video: ClipRecorder | null = null;
+  clipsSent = 0;
   private lagMax = 0;
   private lastRaf = 0;
   private rafId = 0;
@@ -145,6 +150,7 @@ export class ExamMonitor {
     this.o.stream.getVideoTracks().forEach((tr) => tr.addEventListener("ended", () => this.warn("CAMERA_OFF", "client")));
     this.loopFace();
     this.loopPreroll();
+    this.startVideoRecorder();
     this.timers.push(window.setInterval(() => this.emitWindow(), WINDOW_MS));
     this.scheduleSample();
     this.scheduleReverify(rand(20, 40));
@@ -192,6 +198,29 @@ export class ExamMonitor {
     const b64 = await blobToB64(blob);
     this.transport.sendFrame(b64, this.elapsed(), hi, why, cid);
     this.update({ framesSent: this.transport.framesSent });
+  }
+
+  /**
+   * Bật ghi video đoạn vi phạm (nếu kỳ thi bật và trình duyệt hỗ trợ).
+   *
+   * Việc ghi **phải** nằm ở đây chứ không phải ở server: server không bao giờ nhận luồng camera, nó chỉ nhận
+   * 54 số mỗi 2 giây và khung JPEG rời. Nhưng video chỉ rời máy khi có vi phạm — xem `videoclip.ts`.
+   */
+  private startVideoRecorder() {
+    if (!this.o.videoEvidence) return;
+    const rec = new ClipRecorder(this.o.stream, () => this.elapsed(), (seg, why, cid, part) => {
+      const fd = new FormData();
+      const ext = rec.mime.includes("mp4") ? "mp4" : "webm";
+      fd.append("file", seg.blob, `clip.${ext}`);
+      fd.append("t", String(Math.round(seg.t * 10) / 10));
+      fd.append("why", why);
+      fd.append("cid", cid);
+      fd.append("part", String(part));
+      fetch("/api/exam/clip", { method: "POST", headers: { Authorization: "Bearer " + this.o.token }, body: fd })
+        .then((r) => { if (r.ok) this.update({ clipsSent: ++this.clipsSent }); })
+        .catch(() => { /* mất mạng: bỏ đoạn này, không chặn bài thi */ });
+    });
+    if (rec.supported && rec.start()) this.video = rec;
   }
 
   /** Khoảng cách giữa hai khung của đoạn bằng chứng (ms). Máy yếu/đang chậm thì thưa hơn. */
@@ -257,6 +286,7 @@ export class ExamMonitor {
     for (let i = 0; i < 3; i++) {
       this.timers.push(window.setTimeout(() => this.sendFrame(true, why, cid).catch(() => {}), i * 400));
     }
+    this.video?.capture(why, cid);   // video đoạn vi phạm (nếu bật): phần trước đã nằm sẵn trong RAM
     // phần sau
     const step = this.clipStep();
     for (let dt = step; dt <= CLIP_POST_S * 1000; dt += step) {
@@ -355,6 +385,7 @@ export class ExamMonitor {
       this.update({ framesSent: this.transport.framesSent });
     }
     this.stopped = true;
+    this.video?.stop();   // chốt đoạn video đang ghi dở
     for (const id of this.timers) clearTimeout(id);
     cancelAnimationFrame(this.rafId);
     this.guard.detach();

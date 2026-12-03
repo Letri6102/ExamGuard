@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, fmtSec } from "../../api";
+import { type Clip, ClipPlayer, groupClips, whyLabel } from "../../components/ClipPlayer";
 import { DownloadZip, Evidence } from "../../components/Evidence";
 import { ExamSelect, useExamPick } from "../../components/ExamPicker";
 import { Card, Err, RiskBar, STATUS_VI, StaffHeader, useLoad } from "../../components/ui";
@@ -9,7 +10,8 @@ import { WARNINGS, type WarningCode } from "../../monitor/warnings";
 type Flag = { id: number; start_t: number; end_t: number; score: number; status: string; reasons: [string, number][];
   evidence: string[] };
 type Row = { id: number; pseudonym: string; candidate_code: string; full_name: string; status: string; peak: number;
-  tier: string; warnings: Record<string, number>; warning_total: number; flags: Flag[]; frames: number };
+  tier: string; warnings: Record<string, number>; warning_total: number; flags: Flag[]; frames: number;
+  clips: Clip[] };
 
 /** Gộp số lần cảnh báo theo mức. Bảng mức nằm ở `monitor/warnings.ts` — chỉ có một bản, không chép sang server. */
 function bySeverity(w: Record<string, number>) {
@@ -56,6 +58,7 @@ function CandidateRow({ r }: { r: Row }) {
         <td className="num">{sev.warn || "0"}</td>
         <td className="num">{r.flags.length}</td>
         <td className="num">{r.frames}</td>
+        <td className="num">{groupClips(r.clips || []).length || "0"}</td>
         <td>
           <button className="secondary" onClick={() => setOpen(!open)} disabled={!r.frames && !r.flags.length}>
             {open ? "Đóng" : "Bằng chứng"}
@@ -66,10 +69,21 @@ function CandidateRow({ r }: { r: Row }) {
         </td>
       </tr>
       <tr>
-        <td colSpan={7} style={{ paddingTop: 0 }}>
+        <td colSpan={8} style={{ paddingTop: 0 }}>
           <Codes w={r.warnings} />
           {open && (
             <div style={{ marginTop: 8 }}>
+              {!!(r.clips || []).length && (
+                <div className="card" style={{ marginBottom: 8 }}>
+                  <h4>Video đoạn vi phạm</h4>
+                  <p className="muted">
+                    Mỗi đoạn khoảng ±10 giây quanh thời điểm bị phát hiện, do máy thí sinh ghi và gửi lên khi có
+                    sự kiện. <b>Video không làm mờ khuôn mặt</b> để giám thị đối chiếu đúng người và đúng hành vi;
+                    mỗi lần mở đều được ghi vào nhật ký.
+                  </p>
+                  {groupClips(r.clips).map((g) => <ClipPlayer key={g.cid} attemptId={r.id} group={g} />)}
+                </div>
+              )}
               {r.flags.length === 0 && <div className="muted">Phiên này không có cờ nào.</div>}
               {r.flags.map((f) => (
                 <div key={f.id} className="card" style={{ marginBottom: 8 }}>
@@ -78,6 +92,12 @@ function CandidateRow({ r }: { r: Row }) {
                     {f.status !== "open" && <> · đã duyệt: {f.status === "confirmed" ? "xác nhận" : "bỏ qua"}</>}
                   </div>
                   <div className="muted">{f.reasons.map(([label, n]) => `${label} (${n})`).join(" · ") || "—"}</div>
+                  {(() => {
+                    // đoạn video rơi vào khoảng thời gian của cờ này -> nói thẳng vi phạm nào
+                    const inside = groupClips(r.clips || []).filter((g) => g.to >= f.start_t - 5 && g.from <= f.end_t + 5);
+                    if (!inside.length) return null;
+                    return <div className="muted">Video: {inside.map((g) => whyLabel(g.why)).join(" · ")}</div>;
+                  })()}
                   <Evidence flagId={f.id} names={f.evidence} startT={f.start_t} />
                 </div>
               ))}
@@ -124,7 +144,7 @@ export default function EvidenceArchive() {
               <thead>
                 <tr>
                   <th>Thí sinh</th><th>Rủi ro cao nhất</th><th className="num">Nặng</th><th className="num">Nhắc</th>
-                  <th className="num">Cờ</th><th className="num">Khung</th><th />
+                  <th className="num">Cờ</th><th className="num">Khung</th><th className="num">Video</th><th />
                 </tr>
               </thead>
               <tbody>{withSomething.map((r) => <CandidateRow key={r.id} r={r} />)}</tbody>

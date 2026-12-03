@@ -152,6 +152,18 @@ def test_full_flow(client):
     ev = c.get(f"/api/proctor/flags/{flag['id']}/evidence/{flag['evidence'][0]}", headers=H)
     assert ev.status_code == 200 and ev.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/proctor/flags/{flag['id']}/evidence/..%2F..%2Fx.jpg", headers=H).status_code == 404
+    # --- video đoạn vi phạm: MÁY THÍ SINH ghi rồi tải lên; server chỉ nhận, lưu, phục vụ lại
+    up = c.post("/api/exam/clip", files={"file": ("clip.webm", b"\x1a\x45\xdf\xa3fake-webm", "video/webm")},
+                data={"t": "12.5", "why": "PHONE", "cid": "w6-1", "part": "0"}, headers=CH)
+    assert up.status_code == 200, up.text
+    clip_name = up.json()["name"]
+    clips = c.get(f"/api/proctor/attempts/{row['id']}/clips", headers=H).json()
+    assert [x["file"] for x in clips] == [clip_name] and clips[0]["why"] == "PHONE"
+    vid = c.get(f"/api/proctor/attempts/{row['id']}/clips/{clip_name}", headers=H)
+    assert vid.status_code == 200 and vid.headers["content-type"] == "video/webm"
+    assert c.get(f"/api/proctor/attempts/{row['id']}/clips/khong-co.webm", headers=H).status_code == 404
+    assert any(a["action"] == "view_clip" for a in c.get("/api/admin/audit", headers=H).json())
+
     # --- kho bằng chứng theo kỳ thi: thí sinh này phải có mặt, kèm số lần từng mã cảnh báo
     arch = c.get(f"/api/proctor/exams/{exam_id}/evidence", headers=H).json()
     me = next(r for r in arch if r["id"] == row["id"])
@@ -168,8 +180,12 @@ def test_full_flow(client):
     man = json.loads(zf.read("manifest.json"))
     assert man["stats"]["frames"] == len(flag["evidence"]) and man["stats"]["missing"] == 0
     assert man["attempts"][0]["candidate_code"] == "SV1" and "Nguyễn" not in zf.read("manifest.json").decode()
-    assert "KHÔNG phải video" in zf.read("DOC_TRUOC_KHI_DUNG.txt").decode("utf-8")
+    note = zf.read("DOC_TRUOC_KHI_DUNG.txt").decode("utf-8")
+    assert "pixel\r\n   hóa ngay trên máy thí sinh" in note and "KHÔNG làm mờ mặt" in note
+    assert "Âm thanh KHÔNG BAO GIỜ rời khỏi máy" in note
     assert sum(1 for n in zf.namelist() if n.endswith(".jpg")) == len(flag["evidence"])
+    assert any(n.endswith(".webm") for n in zf.namelist()), "gói phải có cả video đoạn vi phạm"
+    assert man["stats"]["clips"] == 1 and man["attempts"][0]["clips"][0]["why"] == "PHONE"
     assert c.get(f"/api/proctor/flags/{flag['id']}/evidence.zip", headers=H).status_code == 200
     assert c.get(f"/api/proctor/exams/{exam_id}/evidence.zip", headers=H).status_code == 200
     assert any(a["action"] == "export_evidence" for a in c.get("/api/admin/audit", headers=H).json())

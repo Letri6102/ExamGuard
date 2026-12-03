@@ -133,6 +133,9 @@ pre.code { background: var(--bg); padding: 10px; border-radius: 8px; overflow-x:
 .chip.warn { background: #fff3d9; color: #744; }
 .sev-bad { color: #c22; }
 td.num, th.num { text-align: right; }
+.clip { margin: 8px 0; padding: 8px; border: 1px solid var(--line, #dde); border-radius: 8px; }
+.clip video { width: 100%; max-width: 420px; border-radius: 6px; margin-top: 6px; display: block; }
+.clip button { margin-right: 4px; }
 @media (max-width: 640px) {
   header.top { flex-wrap: wrap; }
   .exam-bar .timer { margin-left: 0; }
