@@ -64,19 +64,49 @@ function SendWarning({ attemptId, active, onSent }: { attemptId: number; active:
   );
 }
 
-function Evidence({ flagId, names }: { flagId: number; names: string[] }) {
+/** Giây trong bài thi, đọc từ tên file `flag<id>_c<đoạn>_<giây>.jpg`. -1 nếu tên không theo mẫu. */
+function frameSecond(name: string): number {
+  const m = /_(\d+\.\d\d)\.jpg$/.exec(name);
+  return m ? Number(m[1]) : -1;
+}
+
+function mmss(sec: number): string {
+  if (sec < 0) return "?";
+  return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+}
+
+function Evidence({ flagId, names, startT }: { flagId: number; names: string[]; startT?: number }) {
   const [urls, setUrls] = useState<string[]>([]);
   const [show, setShow] = useState(false);
   useEffect(() => {
     if (!show) return;
     let alive = true;
     Promise.all(names.map((n) => apiBlob(`/api/proctor/flags/${flagId}/evidence/${encodeURIComponent(n)}`).then(URL.createObjectURL).catch(() => "")))
-      .then((u) => alive && setUrls(u.filter(Boolean)));
+      .then((u) => alive && setUrls(u));
     return () => { alive = false; };
   }, [show, flagId, names]);
   if (!names.length) return <span className="muted">Không giữ khung bằng chứng.</span>;
   if (!show) return <button className="secondary" onClick={() => setShow(true)}>Xem {names.length} khung (mặt đã làm mờ, có ghi nhật ký)</button>;
-  return <div className="evidence">{urls.map((u, i) => <a key={i} href={u} target="_blank" rel="noreferrer"><img src={u} alt={`Khung bằng chứng ${i + 1}`} /></a>)}</div>;
+  const t0 = startT ?? -1;
+  return (
+    <div className="evidence">
+      {urls.map((u, i) => {
+        if (!u) return null;
+        const sec = frameSecond(names[i]);
+        // Đoạn bằng chứng gồm cả phần TRƯỚC lúc gắn cờ: nói rõ khung nào trước, khung nào sau.
+        const rel = t0 >= 0 && sec >= 0 ? sec - t0 : NaN;
+        const tag = Number.isNaN(rel) ? "" : rel < -0.5 ? `−${Math.round(-rel)}s` : rel > 0.5 ? `+${Math.round(rel)}s` : "0s";
+        return (
+          <figure key={i}>
+            <a href={u} target="_blank" rel="noreferrer">
+              <img src={u} alt={`Khung bằng chứng lúc ${mmss(sec)}`} />
+            </a>
+            <figcaption>{mmss(sec)}{tag && <span className={rel < -0.5 ? "before" : ""}> · {tag}</span>}</figcaption>
+          </figure>
+        );
+      })}
+    </div>
+  );
 }
 
 function WindowInspector({ attemptId, t, names }: { attemptId: number; t: number; names: string[] }) {
@@ -145,7 +175,7 @@ export default function AttemptDetail() {
                     <span className={`badge shrink ${f.status === "confirmed" ? "bad" : f.status === "dismissed" ? "" : "warn"}`}>{STATUS_VI[f.status]}</span>
                   </div>
                   <ul>{f.reasons.map(([label, n]: [string, number]) => <li key={label}>{label} <span className="muted">×{n}</span></li>)}</ul>
-                  <Evidence flagId={f.id} names={f.evidence} />
+                  <Evidence flagId={f.id} names={f.evidence} startT={f.start_t} />
                   <div className="row" style={{ marginTop: 8 }}>
                     <input placeholder="Ghi chú của giám thị" value={notes[f.id] ?? f.note ?? ""} onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })} />
                     <button className="danger shrink" onClick={() => review(f.id, "confirmed")}>Xác nhận gian lận</button>

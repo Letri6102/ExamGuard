@@ -28,7 +28,8 @@ export class Transport {
   framesDropped = 0;
 
   constructor(private token: string, private attempt: number, private onStatus: (s: NetStatus) => void,
-              private onServerWarning: (code: WarningCode, text?: string) => void = () => {}) {}
+              private onServerWarning: (code: WarningCode, text?: string) => void = () => {},
+              private onClipRequest: (why: string) => void = () => {}) {}
 
   start(): void {
     this.connect();
@@ -68,6 +69,9 @@ export class Transport {
         const msg = JSON.parse(m.data);
         if (msg.type === "ack") this.ackUpTo(msg.t);
         else if (msg.type === "warning" && msg.code in WARNINGS) this.onServerWarning(msg.code as WarningCode, msg.text);
+        // Server thấy thứ máy thí sinh không tự thấy (điện thoại, màn hình phụ…) nên xin đoạn bằng chứng.
+        // Vòng đệm trên máy đã có sẵn 10 giây TRƯỚC đó, nên vẫn ghi được phần trước lúc phát hiện.
+        else if (msg.type === "clip" && typeof msg.why === "string") this.onClipRequest(msg.why.slice(0, 32));
       } catch {
         /* bỏ qua */
       }
@@ -119,13 +123,14 @@ export class Transport {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: "windows", windows: [w] }));
   }
 
-  /** Khung mờ mặt. hi = chùm sự kiện (giữ lại khi mất mạng ngắn), lo = mẫu định kỳ (bỏ khi mất mạng). */
-  sendFrame(jpegB64: string, t: number, hi: boolean, why: string): void {
-    const msg = { type: "frame", jpeg: jpegB64, t, hi, why };
+  /** Khung mờ mặt. hi = thuộc đoạn bằng chứng (giữ lại khi mất mạng ngắn), lo = mẫu định kỳ (bỏ khi mất mạng).
+   * `cid` gom các khung của cùng một đoạn ±10 giây để server lưu và giám thị xem theo đúng thứ tự thời gian. */
+  sendFrame(jpegB64: string, t: number, hi: boolean, why: string, cid = ""): void {
+    const msg = { type: "frame", jpeg: jpegB64, t, hi, why, cid };
     if (this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 2_000_000) {
       this.ws.send(JSON.stringify(msg));
       this.framesSent++;
-    } else if (hi && this.hiFrames.length < 15) {
+    } else if (hi && this.hiFrames.length < 40) {   // một đoạn ±10 giây ~22 khung: đệm phải chứa nổi cả đoạn
       this.hiFrames.push(msg);
     } else {
       this.framesDropped++;

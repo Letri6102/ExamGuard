@@ -50,6 +50,12 @@ type Opts = {
 const WINDOW_MS = (schema.window_seconds || 2) * 1000;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
+// Đoạn bằng chứng quanh một sự kiện: 10 giây trước + 10 giây sau, mỗi giây một khung (máy yếu: 2 giây).
+const CLIP_PRE_S = 10;
+const CLIP_POST_S = 10;
+const CLIP_STEP_MS = 1000;
+const CLIP_STEP_SLOW_MS = 2000;
+
 export class ExamMonitor {
   private o: Opts;
   private t0 = performance.now();
@@ -64,6 +70,8 @@ export class ExamMonitor {
   private missingSince = 0;
   private awaySince = 0;
   private burstUntil = 0;
+  private preroll: { t: number; b64: string }[] = [];   // 10 giây gần nhất, GIỮ TRÊN MÁY, chưa gửi đi đâu
+  private clipSeq = 0;
   private lagMax = 0;
   private lastRaf = 0;
   private rafId = 0;
@@ -78,7 +86,7 @@ export class ExamMonitor {
   constructor(o: Opts) {
     this.o = o;
     this.transport = new Transport(o.token, o.attemptId, (s) => this.update({ net: s }),
-      (code, text) => this.warn(code, "server", text));
+      (code, text) => this.warn(code, "server", text), (why) => this.clip(why));
     const w = o.warnings || { enabled: true, cooldown: 30, counts: {}, save: () => {} };
     this.policy = new WarningPolicy(w.cooldown, w.counts, w.save);
     this.guard = new BrowserGuard({
@@ -95,6 +103,7 @@ export class ExamMonitor {
   }
 
   private elapsed = () => (performance.now() - this.t0) / 1000;
+
 
   /** Hiện cảnh báo cho thí sinh (theo chính sách) và ghi lại vào dòng thời gian cho giám thị. */
   warn(code: WarningCode, source: "client" | "server", text?: string): void {
@@ -133,6 +142,7 @@ export class ExamMonitor {
     this.rafId = requestAnimationFrame(rafLoop);
     this.o.stream.getVideoTracks().forEach((tr) => tr.addEventListener("ended", () => this.warn("CAMERA_OFF", "client")));
     this.loopFace();
+    this.loopPreroll();
     this.timers.push(window.setInterval(() => this.emitWindow(), WINDOW_MS));
     this.scheduleSample();
     this.scheduleReverify(rand(20, 40));
@@ -172,14 +182,45 @@ export class ExamMonitor {
   }
 
   // ------------------------------------------------------------ khung mờ mặt
-  private async sendFrame(hi: boolean, why: string) {
+  private async sendFrame(hi: boolean, why: string, cid = "") {
     const t = performance.now();
     const blob = await blurredFrame(this.o.video, this.lastFaces);
     this.busyMs += performance.now() - t;
     if (!blob) return;
     const b64 = await blobToB64(blob);
-    this.transport.sendFrame(b64, this.elapsed(), hi, why);
+    this.transport.sendFrame(b64, this.elapsed(), hi, why, cid);
     this.update({ framesSent: this.transport.framesSent });
+  }
+
+  /** Khoảng cách giữa hai khung của đoạn bằng chứng (ms). Máy yếu/đang chậm thì thưa hơn. */
+  private clipStep(): number {
+    return this.status.degraded || this.o.lowTier ? CLIP_STEP_SLOW_MS : CLIP_STEP_MS;
+  }
+
+  /**
+   * Vòng đệm "phần trước": liên tục chụp khung đã mờ mặt vào RAM và **không gửi đi đâu**.
+   * Nhờ nó mà lúc phát hiện gian lận vẫn có được 10 giây TRƯỚC đó — kể cả khi chính server phát hiện
+   * (điện thoại, màn hình phụ) và chỉ xin được đoạn sau khi khung mẫu đã đi tới nơi.
+   * Khung rời khỏi máy chỉ khi có sự kiện; không có sự kiện thì đệm cũ bị ghi đè rồi biến mất.
+   */
+  private loopPreroll() {
+    if (this.stopped) return;
+    const step = this.clipStep();
+    this.timers.push(window.setTimeout(async () => {
+      if (!this.stopped) {
+        try {
+          const blob = await blurredFrame(this.o.video, this.lastFaces);
+          if (blob) {
+            const now = this.elapsed();
+            this.preroll.push({ t: now, b64: await blobToB64(blob) });
+            while (this.preroll.length && now - this.preroll[0].t > CLIP_PRE_S) this.preroll.shift();
+          }
+        } catch {
+          /* một khung hỏng không được làm chết vòng lặp */
+        }
+      }
+      this.loopPreroll();
+    }, step));
   }
 
   private scheduleSample() {
@@ -191,14 +232,37 @@ export class ExamMonitor {
     }, delay));
   }
 
-  /** 3–5 khung cách nhau 400 ms; tối đa một chùm mỗi 15 giây. */
-  burst(why: string) {
+/**
+   * Ghi một đoạn bằng chứng quanh sự kiện: **10 giây trước** (lấy từ vòng đệm đã có sẵn) + 3 khung dày
+   * 400 ms ngay lúc phát hiện + **10 giây sau**. Tối đa một đoạn mỗi 15 giây.
+   *
+   * Vẫn là khung JPEG 320 px đã pixel hóa mặt ngay trên máy — không phải video, không có âm thanh.
+   */
+  clip(why: string) {
     const now = this.elapsed();
     if (now < this.burstUntil || this.stopped) return;
-    this.burstUntil = now + 15;
-    this.extraEvents.push({ t: Math.round(now * 10) / 10, k: "burst", d: { why } });
-    const n = 3 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < n; i++) this.timers.push(window.setTimeout(() => this.sendFrame(true, why).catch(() => {}), i * 400));
+    this.burstUntil = now + CLIP_POST_S + 5;
+    const cid = `${this.windowIndex}-${++this.clipSeq}`;
+    const pre = this.preroll.slice();
+    this.extraEvents.push({ t: Math.round(now * 10) / 10, k: "clip",
+      d: { why, cid, pre: pre.length, pre_s: CLIP_PRE_S, post_s: CLIP_POST_S } });
+    // phần trước: đã nằm sẵn trong RAM, gửi ngay với đúng mốc thời gian lúc chụp
+    for (const f of pre) this.transport.sendFrame(f.b64, f.t, true, why, cid);
+    this.update({ framesSent: this.transport.framesSent });
+    // ngay tại sự kiện: 3 khung dày để nhìn rõ khoảnh khắc
+    for (let i = 0; i < 3; i++) {
+      this.timers.push(window.setTimeout(() => this.sendFrame(true, why, cid).catch(() => {}), i * 400));
+    }
+    // phần sau
+    const step = this.clipStep();
+    for (let dt = step; dt <= CLIP_POST_S * 1000; dt += step) {
+      this.timers.push(window.setTimeout(() => this.sendFrame(true, why, cid).catch(() => {}), dt));
+    }
+  }
+
+  /** Tên cũ, giữ lại cho chỗ gọi sẵn có. */
+  burst(why: string) {
+    this.clip(why);
   }
 
   // ------------------------------------------------------------ xác thực lại bằng FaceReg

@@ -111,6 +111,12 @@ frontend/src/monitor/*  ──1 WebSocket──▶  routers/exam.py (ws_router) 
 Những bất biến đã mã hóa trong pipeline, đừng vô tình phá:
 - Cửa sổ gửi bù sau khi mất mạng (`t_index <= last_t_index`) **được lưu nhưng không làm đổi** risk hiện tại.
 - Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ.
+- **Đoạn bằng chứng ±10 giây** (`monitor.ts::clip`): máy thí sinh luôn giữ một vòng đệm 10 giây khung đã mờ mặt
+  **trong RAM, không gửi đi**; có sự kiện mới gửi cả phần trước đó + 3 khung dày 400 ms + 10 giây sau, cùng một
+  `cid`. Nhờ vòng đệm này mà cả sự kiện do **server** phát hiện (điện thoại, màn hình phụ — máy thí sinh không tự
+  thấy) vẫn có phần *trước* lúc phát hiện: server gửi `{"type":"clip"}` qua `CandidateHub` để xin. Hệ quả trong
+  `_save_evidence`: **không** được xoá sạch `st.burst` sau mỗi lần ghi (phần sau còn đang tới) và **không** được
+  cắt theo thời điểm nhận (phần trước có `t_rel` sớm hơn tới 10 giây) — hai chỗ này trước đây làm ngược lại.
 - Dashboard chỉ nhận đẩy khi risk đổi ≥ 2 điểm hoặc sau 10 giây — đừng đổi thành đẩy mọi cửa sổ.
 - Hàng đợi khung có 2 mức ưu tiên: chùm sự kiện (`high`) luôn giữ, khung mẫu (`low`) bị bỏ khi quá tải.
 

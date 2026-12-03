@@ -30,6 +30,11 @@ OBJECT_TTL = 15.0      # kết quả vật thể còn hiệu lực bao lâu (gi�
 # Luật chỉ server phát hiện được (trình duyệt không biết) -> đẩy cảnh báo tức thời cho thí sinh.
 # Các hành vi trình duyệt tự phát hiện (rời tab, dán, mất mặt...) được cảnh báo ngay trên máy, không qua server.
 SERVER_WARNINGS = ("PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN")
+# Bằng chứng: giữ khung trong RAM bao lâu, và mỗi lần ghi lấy tối đa bao nhiêu khung.
+# Một đoạn ±10 giây ~22 khung và phần sau còn đang tới, nên cả hai phải rộng hơn bản chùm 3–5 khung trước đây.
+EVIDENCE_KEEP_S = 45.0
+EVIDENCE_PER_SAVE = 24
+EVIDENCE_MAX_PER_FLAG = 60
 WINDOW = 2.0
 
 
@@ -53,7 +58,8 @@ class AttemptState:
     flag_evidence: list[str] = field(default_factory=list)
     last_push: float = -1.0
     last_push_at: float = 0.0
-    burst: deque = field(default_factory=lambda: deque(maxlen=40))  # (thời điểm, t_rel, jpeg) khung chùm sự kiện
+    # (thời điểm nhận, t_rel, jpeg, mã đoạn). Một đoạn ±10 giây khoảng 22 khung, giữ đủ chỗ cho hai đoạn.
+    burst: deque = field(default_factory=lambda: deque(maxlen=64))
     last_t_index: int = -1
     warned: dict[str, float] = field(default_factory=dict)  # mã cảnh báo -> lần gửi gần nhất
 
@@ -224,6 +230,10 @@ class Pipeline:
             if now - st.warned.get(code, 0) >= self.s.warning_cooldown_seconds:
                 st.warned[code] = now
                 out.append((st.attempt_id, {"type": "warning", "code": code}))
+                # Máy thí sinh không tự thấy điện thoại/màn hình phụ nên không tự ghi đoạn. Xin nó ghi:
+                # vòng đệm bên đó đã giữ sẵn 10 giây TRƯỚC, nên vẫn có phần trước lúc server phát hiện.
+                if code != "FLAGGED":
+                    out.append((st.attempt_id, {"type": "clip", "why": code}))
         return out
 
     def _flag_logic(self, st: AttemptState, t_rel: float, reasons: list[dict], now: float) -> list[dict]:
@@ -242,22 +252,29 @@ class Pipeline:
         return ops
 
     def _save_evidence(self, st: AttemptState, flag_id: int) -> list[str]:
+        """Ghi các khung đang đệm thành bằng chứng của cờ, giữ nguyên thứ tự thời gian trong từng đoạn.
+
+        Khác bản cũ ở hai điểm, đều vì đoạn ±10 giây:
+        - **Không xoá sạch đệm**: phần sau của đoạn còn đang trên đường tới, lần `_save_evidence` tiếp theo
+          (cờ vẫn mở → `update`) mới nhận được. Chỉ bỏ khung quá cũ.
+        - **Không cắt theo 20 giây**: phần trước của đoạn có `t_rel` sớm hơn lúc phát hiện tới 10 giây, cắt
+          như cũ là vứt đúng phần đáng xem nhất.
+        """
         if self.s.evidence_frames != "flagged" or not st.burst:
             return []
         folder = self.s.evidence_dir / f"attempt_{st.attempt_id}"
         folder.mkdir(parents=True, exist_ok=True)
+        cutoff = time.time() - EVIDENCE_KEEP_S
+        st.burst = deque((e for e in st.burst if e[0] >= cutoff), maxlen=st.burst.maxlen)
         names = []
-        cutoff = time.time() - 20
-        for at, t_rel, jpeg in list(st.burst):
-            if at < cutoff:
-                continue
-            name = f"flag{flag_id}_{t_rel:.0f}_{int(at * 1000) % 100000}.jpg"
-            if name in st.flag_evidence:
+        for at, t_rel, jpeg, cid in sorted(st.burst, key=lambda e: (e[3], e[1])):
+            # tên sắp xếp được: đoạn trước, rồi thời điểm trong đoạn (đệm 0 để so sánh chuỗi ra đúng thứ tự)
+            name = f"flag{flag_id}_c{cid or 'x'}_{max(t_rel, 0):09.2f}.jpg"
+            if name in st.flag_evidence or name in names:
                 continue
             (folder / name).write_bytes(jpeg)
             names.append(name)
-        st.burst.clear()
-        return names[-12:]
+        return names[-EVIDENCE_PER_SAVE:]
 
     def _flush(self, rows, events, flag_ops, states, now) -> None:
         with dbmod.SessionLocal() as db:
@@ -283,7 +300,7 @@ class Pipeline:
                         f.reasons_json = json.dumps(st.flag_reasons.most_common(8), ensure_ascii=False)
                         new = self._save_evidence(st, f.id)
                         if new:
-                            st.flag_evidence = (st.flag_evidence + new)[-24:]
+                            st.flag_evidence = (st.flag_evidence + new)[-EVIDENCE_MAX_PER_FLAG:]
                             f.evidence_json = json.dumps(st.flag_evidence)
                     if op["op"] == "close":
                         st.open_flag = None
@@ -322,7 +339,8 @@ class Pipeline:
                 for g, conf in res.items():
                     st.objects[g] = (conf, now)
             if f.get("hi") and self.s.evidence_frames == "flagged":
-                st.burst.append((now, float(f.get("t", 0)), f["jpeg"]))  # chỉ giữ tạm trong RAM, ghi khi có cờ
+                # chỉ giữ tạm trong RAM, ghi xuống đĩa khi có cờ
+                st.burst.append((now, float(f.get("t", 0)), f["jpeg"], str(f.get("cid") or "")[:24]))
             # khung không được lưu xuống đĩa ở bước này
 
     # ------------------------------------------------------------------ thống kê
