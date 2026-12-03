@@ -198,6 +198,19 @@ def test_full_flow(client):
     c.post(f"/api/proctor/flags/{flag['id']}/review", json={"status": "confirmed", "note": "đã xem"}, headers=H)
     audit = c.get("/api/admin/audit", headers=H).json()
     assert any(a["action"] == "view_evidence" for a in audit)
+    # --- dọn dữ liệu: xem trước KHÔNG được xóa gì; xóa thật mới xóa, và phải vào nhật ký
+    usage = c.get("/api/admin/maintenance/evidence-usage", headers=H).json()
+    assert usage["total_files"] > 0 and usage["exams"]
+    dry = c.post("/api/admin/maintenance/purge-evidence", json={"days": 0, "dry_run": True}, headers=H).json()
+    assert dry["files"] > 0 and dry["deleted"] == 0, "xem truoc khong duoc xoa"
+    assert c.get("/api/admin/maintenance/evidence-usage", headers=H).json()["total_files"] == usage["total_files"]
+    old_only = c.post("/api/admin/maintenance/purge-evidence", json={"days": 3650, "dry_run": False}, headers=H).json()
+    assert old_only["deleted"] == 0, "file moi khong duoc dinh vao han luu 10 nam"
+    gone = c.post("/api/admin/maintenance/purge-evidence", json={"days": 0, "dry_run": False}, headers=H).json()
+    assert gone["deleted"] == dry["files"] and gone["clips"] >= 1
+    assert c.get("/api/admin/maintenance/evidence-usage", headers=H).json()["total_files"] == 0
+    assert any(a["action"] == "purge_evidence" for a in c.get("/api/admin/audit", headers=H).json())
+
     csv_text = c.get(f"/api/proctor/exams/{exam_id}/export.csv", headers=H).text
     lines = csv_text.strip().splitlines()
     header = lines[0].split(",")

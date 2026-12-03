@@ -341,18 +341,105 @@ def audit_log(limit: int = 300, _: User = Depends(require_admin), db: Session = 
              "created_at": a.created_at} for a, u in rows]
 
 
-@router.post("/maintenance/purge-evidence")
-def purge_evidence(request: Request, user: User = Depends(require_admin)):
-    """Xóa khung bằng chứng quá hạn lưu (EVIDENCE_RETENTION_DAYS)."""
+EVIDENCE_EXTS = (".jpg", ".webm", ".mp4")
+
+
+def _exam_of_path(p, root) -> int | None:
+    """`evidence/exam_<id>/attempt_<id>/...` -> id kỳ thi. File cũ nằm phẳng thì trả None."""
+    try:
+        parts = p.relative_to(root).parts
+    except ValueError:
+        return None
+    if parts and parts[0].startswith("exam_"):
+        try:
+            return int(parts[0][5:])
+        except ValueError:
+            return None
+    return None
+
+
+def _scan_evidence(s, days: int | None, exam_id: int | None):
+    """Liệt kê file bằng chứng khớp điều kiện. Dùng chung cho xem trước và xóa thật."""
+    cutoff = time.time() - (s.evidence_retention_days if days is None else days) * 86400
+    root = s.evidence_dir
+    out = []
+    for p in root.rglob("*"):
+        if not p.is_file() or p.suffix.lower() not in EVIDENCE_EXTS:
+            continue
+        ex = _exam_of_path(p, root)
+        if exam_id is not None and ex != exam_id:
+            continue
+        st = p.stat()
+        if st.st_mtime >= cutoff:
+            continue
+        out.append((p, ex, st.st_size, st.st_mtime))
+    return out
+
+
+@router.get("/maintenance/evidence-usage")
+def evidence_usage(request: Request, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+    """Bằng chứng đang chiếm bao nhiêu, chia theo kỳ thi — để biết xóa cái gì trước khi xóa."""
     s = request.app.state.settings
-    cutoff = time.time() - s.evidence_retention_days * 86400
-    n = 0
-    # rglob: bằng chứng nay nằm ở evidence/exam_<id>/attempt_<id>/, file cũ vẫn ở evidence/attempt_<id>/
-    for p in s.evidence_dir.rglob("*.jpg"):
-        if p.stat().st_mtime < cutoff:
+    root = s.evidence_dir
+    codes = dict(db.execute(select(Exam.id, Exam.code)).all())
+    by: dict = {}
+    for p in root.rglob("*"):
+        if not p.is_file() or p.suffix.lower() not in EVIDENCE_EXTS:
+            continue
+        ex = _exam_of_path(p, root)
+        st = p.stat()
+        g = by.setdefault(ex, {"exam_id": ex, "exam_code": codes.get(ex) if ex else None,
+                               "frames": 0, "clips": 0, "bytes": 0, "oldest": None, "newest": None})
+        if p.suffix.lower() == ".jpg":
+            g["frames"] += 1
+        else:
+            g["clips"] += 1
+        g["bytes"] += st.st_size
+        g["oldest"] = st.st_mtime if g["oldest"] is None else min(g["oldest"], st.st_mtime)
+        g["newest"] = st.st_mtime if g["newest"] is None else max(g["newest"], st.st_mtime)
+    rows = sorted(by.values(), key=lambda r: -r["bytes"])
+    return {"retention_days": s.evidence_retention_days, "exams": rows,
+            "total_bytes": sum(r["bytes"] for r in rows),
+            "total_files": sum(r["frames"] + r["clips"] for r in rows)}
+
+
+class PurgeIn(BaseModel):
+    days: int | None = Field(None, ge=0, le=36500)   # bỏ trống = dùng EVIDENCE_RETENTION_DAYS
+    exam_id: int | None = None                        # bỏ trống = mọi kỳ thi
+    dry_run: bool = True                              # mặc định CHỈ ĐẾM; phải gửi false mới xóa thật
+
+
+@router.post("/maintenance/purge-evidence")
+def purge_evidence(request: Request, body: PurgeIn | None = None, user: User = Depends(require_admin),
+                   db: Session = Depends(get_db)):
+    """Xóa khung ảnh và video bằng chứng cũ hơn `days` (mặc định EVIDENCE_RETENTION_DAYS).
+
+    **Mặc định `dry_run=True`: chỉ đếm, không xóa.** Xóa file là không lấy lại được, nên giao diện bắt buộc
+    xem trước rồi mới gửi `dry_run=false`. Thân rỗng (bản cũ gọi không body) cũng chỉ đếm, không xóa gì.
+    """
+    s = request.app.state.settings
+    b = body or PurgeIn()
+    hits = _scan_evidence(s, b.days, b.exam_id)
+    res = {"files": len(hits), "bytes": sum(h[2] for h in hits), "dry_run": b.dry_run,
+           "days": s.evidence_retention_days if b.days is None else b.days, "exam_id": b.exam_id,
+           "frames": sum(1 for h in hits if h[0].suffix.lower() == ".jpg"),
+           "clips": sum(1 for h in hits if h[0].suffix.lower() != ".jpg")}
+    if b.dry_run:
+        res["deleted"] = 0
+        return res
+    deleted = 0
+    for p, _ex, _size, _mt in hits:
+        try:
             p.unlink()
-            n += 1
-    for d in sorted(s.evidence_dir.rglob("attempt_*"), reverse=True):
-        if d.is_dir() and not any(d.iterdir()):
-            d.rmdir()
-    return {"deleted": n}
+            deleted += 1
+        except OSError:
+            pass
+    for d in sorted(s.evidence_dir.rglob("*"), key=lambda x: len(x.parts), reverse=True):
+        if d.is_dir() and d != s.evidence_dir and not any(d.iterdir()):
+            try:
+                d.rmdir()
+            except OSError:
+                pass
+    res["deleted"] = deleted
+    audit(db, request, user, "purge_evidence", f"exam:{b.exam_id}" if b.exam_id else "all", json.dumps(res))
+    return res
