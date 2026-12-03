@@ -11,6 +11,7 @@ import TakeExam from "./pages/candidate/TakeExam";
 import AttemptDetail from "./pages/proctor/AttemptDetail";
 import Collusion from "./pages/proctor/Collusion";
 import Dashboard from "./pages/proctor/Dashboard";
+import EvidenceArchive from "./pages/proctor/EvidenceArchive";
 import LeakTrace from "./pages/proctor/LeakTrace";
 import Metrics from "./pages/proctor/Metrics";
 import ReviewQueue from "./pages/proctor/ReviewQueue";
@@ -66,6 +67,7 @@ export default function App() {
       <Route path="/admin" element={<AdminPage />} />
       <Route path="/proctor" element={<Dashboard />} />
       <Route path="/proctor/attempt/:id" element={<AttemptDetail />} />
+      <Route path="/proctor/evidence" element={<EvidenceArchive />} />
       <Route path="/proctor/review" element={<ReviewQueue />} />
       <Route path="/proctor/metrics" element={<Metrics />} />
       <Route path="/proctor/collusion" element={<Collusion />} />

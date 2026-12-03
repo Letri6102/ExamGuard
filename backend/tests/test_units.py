@@ -277,7 +277,9 @@ def test_evidence_clip_keeps_before_and_after(tmp_path, monkeypatch):
     # phần TRƯỚC sự kiện phải còn (bản cũ cắt theo 20 giây nhận-được nên vẫn có, nhưng thứ tự thì không)
     assert names == sorted(names), "tên file phải sắp xếp ra đúng thứ tự thời gian"
     assert "00090.00" in names[0] and "00100.80" in names[-1]
-    folder = p.s.evidence_dir / "attempt_7"
+    from app.services.pipeline import evidence_folder
+
+    folder = evidence_folder(p.s, 1, 7)
     assert {f.name for f in folder.glob("*.jpg")} == set(names)
 
     # phần SAU tới muộn, khi cờ vẫn mở: đệm KHÔNG bị xoá sạch nên lần ghi sau không mất khung cũ,
@@ -340,7 +342,9 @@ def test_forget_writes_pending_evidence_before_dropping_state(tmp_path):
     with dbmod.SessionLocal() as db:
         names = _json.loads(db.get(Flag, flag_id).evidence_json)
     assert names[0] == "cu.jpg" and len(names) == 2, names
-    assert (p.s.evidence_dir / f"attempt_{attempt_id}" / names[1]).exists()
+    from app.services.pipeline import evidence_folder
+
+    assert (evidence_folder(p.s, 1, attempt_id) / names[1]).exists()
 
 
 def test_server_detection_asks_client_for_a_clip():

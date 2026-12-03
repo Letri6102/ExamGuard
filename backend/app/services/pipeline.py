@@ -284,7 +284,7 @@ class Pipeline:
         """
         if self.s.evidence_frames != "flagged" or not st.burst:
             return []
-        folder = self.s.evidence_dir / f"attempt_{st.attempt_id}"
+        folder = evidence_folder(self.s, st.exam_id, st.attempt_id)
         folder.mkdir(parents=True, exist_ok=True)
         cutoff = time.time() - EVIDENCE_KEEP_S
         st.burst = deque((e for e in st.burst if e[0] >= cutoff), maxlen=st.burst.maxlen)
@@ -392,7 +392,21 @@ def _insert_ignore(db, model):
     return insert(model).prefix_with("OR IGNORE")
 
 
-def evidence_path(settings: Settings, attempt_id: int, name: str) -> Path:
+def evidence_folder(settings: Settings, exam_id: int | None, attempt_id: int) -> Path:
+    """Thư mục bằng chứng của một phiên, xếp theo kỳ thi để xuất/giữ/xoá theo kỳ thi được.
+
+    `exam_id` trống (dữ liệu cũ, hoặc chưa biết kỳ thi) thì dùng lại chỗ cũ phẳng.
+    """
+    root = settings.evidence_dir
+    return (root / f"exam_{int(exam_id)}" / f"attempt_{attempt_id}") if exam_id else (root / f"attempt_{attempt_id}")
+
+
+def evidence_path(settings: Settings, attempt_id: int, name: str, exam_id: int | None = None) -> Path:
+    """Đường dẫn một khung bằng chứng. File cũ nằm ở chỗ phẳng nên vẫn phải tìm cả ở đó."""
     if "/" in name or "\\" in name or not name.endswith(".jpg"):
         raise ValueError("bad name")
-    return settings.evidence_dir / f"attempt_{attempt_id}" / name
+    p = evidence_folder(settings, exam_id, attempt_id) / name
+    if p.exists() or not exam_id:
+        return p
+    old = settings.evidence_dir / f"attempt_{attempt_id}" / name   # bản trước khi xếp theo kỳ thi
+    return old if old.exists() else p

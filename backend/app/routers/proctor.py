@@ -153,13 +153,61 @@ def evidence(flag_id: int, name: str, request: Request, user: User = Depends(req
     if not f or name not in json.loads(f.evidence_json):
         raise HTTPException(404, "Không có bằng chứng.")
     try:
-        p = evidence_path(request.app.state.settings, f.attempt_id, name)
+        exam_id = db.scalar(select(Registration.exam_id).join(Attempt, Attempt.registration_id == Registration.id)
+                            .where(Attempt.id == f.attempt_id))
+        p = evidence_path(request.app.state.settings, f.attempt_id, name, exam_id)
     except ValueError as e:
         raise HTTPException(400, "Tên file không hợp lệ.") from e
     if not p.exists():
         raise HTTPException(410, "Bằng chứng đã bị xóa theo thời hạn lưu.")
     audit(db, request, user, "view_evidence", f"flag:{flag_id}", name)  # mọi lần xem bằng chứng đều được ghi
     return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/exams/{exam_id}/evidence")
+def exam_evidence(exam_id: int, _: User = Depends(require_staff), db: Session = Depends(get_db)):
+    """Kho bằng chứng của một kỳ thi: mỗi thí sinh một dòng, kèm SỐ LẦN từng mã cảnh báo.
+
+    Không xếp hạng "mức nghiêm trọng" ở đây: bảng mức (`severity`) đã nằm trong `frontend/src/monitor/warnings.ts`
+    và chỉ nên có một bản. Phía này trả đếm thô theo mã; giao diện gộp theo mức và sắp xếp.
+    """
+    counts: dict[int, dict[str, int]] = {}
+    rows_ev = db.execute(
+        select(SessionEvent.attempt_id, SessionEvent.detail_json)
+        .join(Attempt, Attempt.id == SessionEvent.attempt_id)
+        .join(Registration, Registration.id == Attempt.registration_id)
+        .where(Registration.exam_id == exam_id, SessionEvent.kind == "warning")).all()
+    for attempt_id, detail in rows_ev:
+        try:
+            code = str(json.loads(detail or "{}").get("code") or "")[:32]
+        except ValueError:
+            continue
+        if code:
+            counts.setdefault(attempt_id, {})
+            counts[attempt_id][code] = counts[attempt_id].get(code, 0) + 1
+
+    flags: dict[int, list[dict]] = {}
+    for f in db.scalars(select(Flag).join(Attempt, Attempt.id == Flag.attempt_id)
+                        .join(Registration, Registration.id == Attempt.registration_id)
+                        .where(Registration.exam_id == exam_id).order_by(Flag.start_t)):
+        try:
+            names = json.loads(f.evidence_json or "[]")
+        except ValueError:
+            names = []
+        flags.setdefault(f.attempt_id, []).append(
+            {"id": f.id, "start_t": f.start_t, "end_t": f.end_t, "score": f.score, "status": f.status,
+             "reasons": json.loads(f.reasons_json or "[]"), "evidence": names})
+
+    out = []
+    for a, c in _attempt_rows(db, exam_id):
+        fl = flags.get(a.id, [])
+        w = counts.get(a.id, {})
+        out.append({"id": a.id, "pseudonym": a.pseudonym, "candidate_code": c.code, "full_name": c.full_name,
+                    "status": a.status, "peak": a.risk_peak, "tier": a.device_tier,
+                    "warnings": w, "warning_total": sum(w.values()),
+                    "flags": fl, "frames": sum(len(f["evidence"]) for f in fl)})
+    out.sort(key=lambda r: (-r["frames"], -r["warning_total"], -r["peak"]))
+    return out
 
 
 @router.get("/exams/{exam_id}/review-queue")

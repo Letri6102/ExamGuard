@@ -347,8 +347,12 @@ def purge_evidence(request: Request, user: User = Depends(require_admin)):
     s = request.app.state.settings
     cutoff = time.time() - s.evidence_retention_days * 86400
     n = 0
-    for p in s.evidence_dir.glob("attempt_*/*.jpg"):
+    # rglob: bằng chứng nay nằm ở evidence/exam_<id>/attempt_<id>/, file cũ vẫn ở evidence/attempt_<id>/
+    for p in s.evidence_dir.rglob("*.jpg"):
         if p.stat().st_mtime < cutoff:
             p.unlink()
             n += 1
+    for d in sorted(s.evidence_dir.rglob("attempt_*"), reverse=True):
+        if d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
     return {"deleted": n}
