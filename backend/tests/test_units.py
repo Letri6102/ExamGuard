@@ -302,6 +302,47 @@ def test_evidence_drops_frames_older_than_keep_window(tmp_path):
     assert len(st.burst) == 1, "khung quá cũ phải bị loại khỏi đệm"
 
 
+def test_forget_writes_pending_evidence_before_dropping_state(tmp_path):
+    """Nộp bài: khung còn trong đệm phải xuống đĩa và vào `evidence_json`, không biến mất theo trạng thái."""
+    import json as _json
+
+    from app import db as dbmod
+    from app.models import Attempt, Candidate, Exam, Flag, Registration
+    from app.services.pipeline import AttemptState
+
+    p = _pipeline_for_evidence(tmp_path)
+    dbmod.init_engine(f"sqlite:///{tmp_path / 'ev.db'}")
+    dbmod.create_all()
+    with dbmod.SessionLocal() as db:
+        ex = Exam(code="EV1", title="x", duration_minutes=10, status="open")
+        c = Candidate(code="C1", full_name="x")
+        db.add_all([ex, c])
+        db.flush()
+        reg = Registration(exam_id=ex.id, candidate_id=c.id, access_code="AAAAAA")
+        db.add(reg)
+        db.flush()
+        att = Attempt(registration_id=reg.id, pseudonym="P1", watermark="W1")
+        db.add(att)
+        db.flush()
+        f = Flag(attempt_id=att.id, start_t=10.0, end_t=12.0, score=70.0, evidence_json='["cu.jpg"]')
+        db.add(f)
+        db.commit()
+        attempt_id, flag_id = att.id, f.id
+
+    st = AttemptState(attempt_id=attempt_id, exam_id=1, tier="mid", threshold=60.0)
+    st.open_flag = flag_id
+    st.burst.append((time.time(), 18.0, b"\xff\xd8con-trong-dem", "w9-1"))
+    p.states[attempt_id] = st
+
+    p.forget(attempt_id)
+
+    assert attempt_id not in p.states
+    with dbmod.SessionLocal() as db:
+        names = _json.loads(db.get(Flag, flag_id).evidence_json)
+    assert names[0] == "cu.jpg" and len(names) == 2, names
+    assert (p.s.evidence_dir / f"attempt_{attempt_id}" / names[1]).exists()
+
+
 def test_server_detection_asks_client_for_a_clip():
     """Server thấy điện thoại -> vừa cảnh báo vừa xin máy thí sinh gửi đoạn bằng chứng."""
     from app.services.bus import InMemoryBus

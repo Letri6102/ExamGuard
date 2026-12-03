@@ -72,6 +72,8 @@ export class ExamMonitor {
   private burstUntil = 0;
   private preroll: { t: number; b64: string }[] = [];   // 10 giây gần nhất, GIỮ TRÊN MÁY, chưa gửi đi đâu
   private clipSeq = 0;
+  private clipCid = "";
+  private clipAt = -1e9;
   private lagMax = 0;
   private lastRaf = 0;
   private rafId = 0;
@@ -243,6 +245,8 @@ export class ExamMonitor {
     if (now < this.burstUntil || this.stopped) return;
     this.burstUntil = now + CLIP_POST_S + 5;
     const cid = `${this.windowIndex}-${++this.clipSeq}`;
+    this.clipCid = cid;
+    this.clipAt = now;
     const pre = this.preroll.slice();
     this.extraEvents.push({ t: Math.round(now * 10) / 10, k: "clip",
       d: { why, cid, pre: pre.length, pre_s: CLIP_PRE_S, post_s: CLIP_POST_S } });
@@ -341,6 +345,15 @@ export class ExamMonitor {
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.emitWindow();
+    // Nộp bài ngay giữa một đoạn bằng chứng: phần sau còn nằm trong đệm và sẽ mất theo trang. Gửi nốt.
+    // Chỉ gửi khi đang có đoạn dở — không có sự kiện thì vẫn không có khung nào rời máy.
+    const now = this.elapsed();
+    if (this.clipCid && now - this.clipAt < CLIP_POST_S + 2) {
+      for (const f of this.preroll) {
+        if (f.t >= this.clipAt) this.transport.sendFrame(f.b64, f.t, true, "submit", this.clipCid);
+      }
+      this.update({ framesSent: this.transport.framesSent });
+    }
     this.stopped = true;
     for (const id of this.timers) clearTimeout(id);
     cancelAnimationFrame(this.rafId);

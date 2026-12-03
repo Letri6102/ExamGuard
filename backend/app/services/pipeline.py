@@ -138,7 +138,29 @@ class Pipeline:
         return st
 
     def forget(self, attempt_id: int) -> None:
-        self.states.pop(attempt_id, None)
+        """Bỏ trạng thái trong RAM — nhưng GHI NỐT bằng chứng trước đã.
+
+        `st.burst` là phần đoạn ±10 giây chưa kịp xuống đĩa, thường là phần SAU của sự kiện cuối cùng. Nộp bài,
+        hết giờ hay đổi hạng máy đều gọi hàm này; bỏ thẳng trạng thái là mất đúng những khung đáng xem nhất.
+        Khung đã ghi xuống đĩa thì không liên quan — nộp bài không xoá file nào (xem `purge-evidence`).
+        """
+        st = self.states.pop(attempt_id, None)
+        if st is None or not st.burst or not st.open_flag or st.open_flag <= 0:
+            return
+        names = self._save_evidence(st, st.open_flag)
+        if not names:
+            return
+        try:
+            with dbmod.SessionLocal() as db:
+                f = db.get(Flag, st.open_flag)
+                if f:
+                    keep = (json.loads(f.evidence_json or "[]") + names)[-EVIDENCE_MAX_PER_FLAG:]
+                    f.evidence_json = json.dumps(keep)
+                    db.commit()
+                    log.info("Phiên %s kết thúc: ghi nốt %d khung bằng chứng cho cờ %s",
+                             attempt_id, len(names), st.open_flag)
+        except Exception as e:  # noqa: BLE001  — mất bằng chứng thì tiếc, nhưng không được làm hỏng việc nộp bài
+            log.warning("Không ghi được bằng chứng còn lại của phiên %s: %s", attempt_id, e)
 
     # ------------------------------------------------------------------ đặc trưng
     def _server_features(self, st: AttemptState, now: float) -> tuple[dict, dict]:
