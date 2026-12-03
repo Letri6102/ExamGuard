@@ -73,6 +73,23 @@ export async function apiBlob(path: string): Promise<Blob> {
   return res.blob();
 }
 
+/** Tải một file từ API (kèm token) rồi lưu xuống máy. Trả về tên file đã lưu. */
+export async function apiDownload(path: string, fallbackName: string): Promise<string> {
+  const res = await fetch(path, { headers: { Authorization: "Bearer " + auth.token("staff") } });
+  if (!res.ok) throw new ApiError(`Lỗi ${res.status}`, res.status);
+  const cd = res.headers.get("Content-Disposition") || "";
+  const name = /filename="([^"]+)"/.exec(cd)?.[1] || fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}
+
 export function wsUrl(path: string): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   return `${proto}//${location.host}${path}`;

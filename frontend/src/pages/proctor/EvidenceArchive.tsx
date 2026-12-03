@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, fmtSec } from "../../api";
-import { Evidence } from "../../components/Evidence";
+import { DownloadZip, Evidence } from "../../components/Evidence";
 import { ExamSelect, useExamPick } from "../../components/ExamPicker";
 import { Card, Err, RiskBar, STATUS_VI, StaffHeader, useLoad } from "../../components/ui";
 import { WARNINGS, type WarningCode } from "../../monitor/warnings";
@@ -60,6 +60,8 @@ function CandidateRow({ r }: { r: Row }) {
           <button className="secondary" onClick={() => setOpen(!open)} disabled={!r.frames && !r.flags.length}>
             {open ? "Đóng" : "Bằng chứng"}
           </button>{" "}
+          {!!r.frames && <DownloadZip path={`/api/proctor/attempts/${r.id}/evidence.zip`}
+            name={`bangchung_${r.candidate_code}.zip`} label="Tải .zip" />}{" "}
           <Link to={`/proctor/attempt/${r.id}`}>Chi tiết</Link>
         </td>
       </tr>
@@ -109,6 +111,13 @@ export default function EvidenceArchive() {
             khuôn mặt ngay trên máy thí sinh (1 khung/giây, khoảng ±10 giây quanh sự kiện) — không có video và
             không có âm thanh. Mỗi lần mở đều được ghi vào nhật ký.
           </p>
+          {!!examId && !!withSomething.length && (
+            <p>
+              <DownloadZip path={`/api/proctor/exams/${examId}/evidence.zip`} name="bangchung_ky_thi.zip"
+                label="Tải cả kỳ thi (.zip)" />
+              <span className="muted"> — gói gồm manifest.json và ghi chú cách đọc; tối đa 400 MB một lần.</span>
+            </p>
+          )}
           {data && !withSomething.length && <div className="alert">Kỳ thi này chưa có cảnh báo hay cờ nào.</div>}
           {!!withSomething.length && (
             <table>

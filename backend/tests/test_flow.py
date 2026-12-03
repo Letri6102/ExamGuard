@@ -152,6 +152,28 @@ def test_full_flow(client):
     ev = c.get(f"/api/proctor/flags/{flag['id']}/evidence/{flag['evidence'][0]}", headers=H)
     assert ev.status_code == 200 and ev.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/proctor/flags/{flag['id']}/evidence/..%2F..%2Fx.jpg", headers=H).status_code == 404
+    # --- kho bằng chứng theo kỳ thi: thí sinh này phải có mặt, kèm số lần từng mã cảnh báo
+    arch = c.get(f"/api/proctor/exams/{exam_id}/evidence", headers=H).json()
+    me = next(r for r in arch if r["id"] == row["id"])
+    assert me["frames"] == len(flag["evidence"]) and me["flags"] and me["warning_total"] >= 0
+
+    # --- tải .zip: có đủ khung, có manifest và ghi chú, không lộ họ tên
+    import zipfile
+
+    z = c.get(f"/api/proctor/attempts/{row['id']}/evidence.zip", headers=H)
+    assert z.status_code == 200 and z.headers["content-type"] == "application/zip"
+    assert ".zip" in z.headers["content-disposition"]
+    zf = zipfile.ZipFile(io.BytesIO(z.content))
+    assert zf.testzip() is None
+    man = json.loads(zf.read("manifest.json"))
+    assert man["stats"]["frames"] == len(flag["evidence"]) and man["stats"]["missing"] == 0
+    assert man["attempts"][0]["candidate_code"] == "SV1" and "Nguyễn" not in zf.read("manifest.json").decode()
+    assert "KHÔNG phải video" in zf.read("DOC_TRUOC_KHI_DUNG.txt").decode("utf-8")
+    assert sum(1 for n in zf.namelist() if n.endswith(".jpg")) == len(flag["evidence"])
+    assert c.get(f"/api/proctor/flags/{flag['id']}/evidence.zip", headers=H).status_code == 200
+    assert c.get(f"/api/proctor/exams/{exam_id}/evidence.zip", headers=H).status_code == 200
+    assert any(a["action"] == "export_evidence" for a in c.get("/api/admin/audit", headers=H).json())
+
     c.post(f"/api/proctor/flags/{flag['id']}/review", json={"status": "confirmed", "note": "đã xem"}, headers=H)
     audit = c.get("/api/admin/audit", headers=H).json()
     assert any(a["action"] == "view_evidence" for a in audit)

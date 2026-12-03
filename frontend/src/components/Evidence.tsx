@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { apiBlob } from "../api";
+import { apiBlob, apiDownload } from "../api";
 
 /** Giây trong bài thi, đọc từ tên file `flag<id>_c<đoạn>_<giây>.jpg`. -1 nếu tên không theo mẫu. */
 export function frameSecond(name: string): number {
@@ -29,13 +29,22 @@ export function Evidence({ flagId, names, startT }: { flagId: number; names: str
     return () => { alive = false; };
   }, [show, flagId, names]);
   if (!names.length) return <span className="muted">Không giữ khung bằng chứng.</span>;
+  const save = <DownloadZip path={`/api/proctor/flags/${flagId}/evidence.zip`} name={`bangchung_co${flagId}.zip`}
+    label="Tải .zip" />;
   if (!show) {
-    return <button className="secondary" onClick={() => setShow(true)}>
-      Xem {names.length} khung (mặt đã làm mờ, có ghi nhật ký)
-    </button>;
+    return (
+      <>
+        <button className="secondary" onClick={() => setShow(true)}>
+          Xem {names.length} khung (mặt đã làm mờ, có ghi nhật ký)
+        </button>{" "}
+        {save}
+      </>
+    );
   }
   const t0 = startT ?? -1;
   return (
+    <>
+      <p>{save}</p>
     <div className="evidence">
       {urls.map((u, i) => {
         if (!u) return null;
@@ -50,5 +59,29 @@ export function Evidence({ flagId, names, startT }: { flagId: number; names: str
         );
       })}
     </div>
+    </>
+  );
+}
+
+/** Nút tải gói .zip bằng chứng. Mỗi lần tải đều được ghi `AuditLog` ở server. */
+export function DownloadZip({ path, name, label }: { path: string; name: string; label: string }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const go = async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      await apiDownload(path, name);
+    } catch (e: any) {
+      setErr(e.message || "Tải không được");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button className="secondary" onClick={go} disabled={busy}>{busy ? "Đang đóng gói…" : label}</button>
+      {err && <span className="muted"> {err}</span>}
+    </>
   );
 }

@@ -4,7 +4,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import time
+import zipfile
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -208,6 +210,140 @@ def exam_evidence(exam_id: int, _: User = Depends(require_staff), db: Session = 
                     "flags": fl, "frames": sum(len(f["evidence"]) for f in fl)})
     out.sort(key=lambda r: (-r["frames"], -r["warning_total"], -r["peak"]))
     return out
+
+
+ZIP_MAX_BYTES = 400 * 1024 * 1024   # chặn một cú bấm kéo cả ổ đĩa vào RAM
+
+
+def _safe(part: str) -> str:
+    """Một thành phần đường dẫn an toàn trong zip (không dấu, không ký tự lạ)."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", part)[:60] or "x"
+
+
+def _zip_evidence(db: Session, settings, exam: Exam | None, items: list[tuple]) -> tuple[bytes, dict]:
+    """Đóng gói khung bằng chứng. `items` = [(attempt, candidate, exam_id, [flag, ...]), ...].
+
+    Kèm `manifest.json` và một ghi chú đọc được: thiếu ngữ cảnh thì tập ảnh rời rạc không dùng làm bằng chứng được.
+    Manifest dùng **số báo danh + mã giả danh**, không ghi họ tên — file zip có thể đi ra ngoài hệ thống.
+    """
+    buf = io.BytesIO()
+    total = 0
+    stats = {"frames": 0, "missing": 0, "flags": 0, "truncated": False}
+    man: dict = {"exam": exam.code if exam else None, "exam_title": exam.title if exam else None,
+                 "exported_at": time.time(), "attempts": []}
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:   # JPEG nén sẵn rồi, nén lại chỉ tốn thời gian
+        for att, cand, exam_id, flags in items:
+            base = f"{_safe(exam.code) if exam else 'ky_thi'}/{_safe(cand.code)}_phien{att.id}"
+            a_man = {"attempt_id": att.id, "candidate_code": cand.code, "pseudonym": att.pseudonym,
+                     "device_tier": att.device_tier, "risk_peak": att.risk_peak, "status": att.status, "flags": []}
+            for f in flags:
+                try:
+                    names = json.loads(f.evidence_json or "[]")
+                except ValueError:
+                    names = []
+                stats["flags"] += 1
+                folder = f"{base}/co{f.id}_{f.start_t:.0f}s-{f.end_t:.0f}s"
+                frames = []
+                for n in names:
+                    try:
+                        p = evidence_path(settings, att.id, n, exam_id)
+                    except ValueError:
+                        continue
+                    if not p.exists():
+                        stats["missing"] += 1
+                        continue
+                    data = p.read_bytes()
+                    if total + len(data) > ZIP_MAX_BYTES:
+                        stats["truncated"] = True
+                        break
+                    total += len(data)
+                    stats["frames"] += 1
+                    z.writestr(f"{folder}/{n}", data)
+                    frames.append(n)
+                a_man["flags"].append({"flag_id": f.id, "start_t": f.start_t, "end_t": f.end_t, "score": f.score,
+                                       "status": f.status, "reasons": json.loads(f.reasons_json or "[]"),
+                                       "folder": folder, "frames": frames})
+                if stats["truncated"]:
+                    break
+            man["attempts"].append(a_man)
+            if stats["truncated"]:
+                break
+        man["stats"] = stats
+        z.writestr("manifest.json", json.dumps(man, ensure_ascii=False, indent=1))
+        z.writestr("DOC_TRUOC_KHI_DUNG.txt",
+                   "BẰNG CHỨNG GIÁM SÁT THI — ExamGuard\r\n"
+                   "\r\n"
+                   "Đây KHÔNG phải video. Mỗi file .jpg là một khung ảnh rời, rộng 320 px, **khuôn mặt đã được\r\n"
+                   "pixel hóa ngay trên máy thí sinh trước khi gửi đi** — hệ thống không bao giờ nhận video hay\r\n"
+                   "âm thanh. Khung lấy khoảng 1 khung/giây, trong quãng ±10 giây quanh thời điểm bị phát hiện.\r\n"
+                   "\r\n"
+                   "Tên file: co<mã cờ>_c<mã đoạn>_<giây>.jpg — số giây tính từ lúc thí sinh BẮT ĐẦU làm bài,\r\n"
+                   "không phải giờ trong ngày. Thứ tự tên file chính là thứ tự thời gian.\r\n"
+                   "\r\n"
+                   "manifest.json có: số báo danh, mã giả danh phiên, khoảng thời gian từng cờ, điểm rủi ro và\r\n"
+                   "các lý do hệ thống đưa ra. Họ tên KHÔNG nằm trong gói này; tra số báo danh trong hệ thống.\r\n"
+                   "\r\n"
+                   "Điểm rủi ro là chỉ dấu để con người xem xét, KHÔNG phải kết luận gian lận. Hệ thống không\r\n"
+                   "tự khóa bài và không tự kết luận; giám thị là người quyết định.\r\n")
+    return buf.getvalue(), stats
+
+
+def _zip_response(data: bytes, filename: str) -> Response:
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/flags/{flag_id}/evidence.zip")
+def flag_evidence_zip(flag_id: int, request: Request, user: User = Depends(require_staff),
+                      db: Session = Depends(get_db)):
+    f = db.get(Flag, flag_id)
+    if not f:
+        raise HTTPException(404, "Không có cờ này.")
+    row = db.execute(select(Attempt, Candidate, Registration.exam_id, Exam)
+                     .join(Registration, Registration.id == Attempt.registration_id)
+                     .join(Candidate, Candidate.id == Registration.candidate_id)
+                     .join(Exam, Exam.id == Registration.exam_id)
+                     .where(Attempt.id == f.attempt_id)).first()
+    if not row:
+        raise HTTPException(404, "Không có phiên này.")
+    att, cand, exam_id, exam = row
+    data, stats = _zip_evidence(db, request.app.state.settings, exam, [(att, cand, exam_id, [f])])
+    audit(db, request, user, "export_evidence", f"flag:{flag_id}", json.dumps(stats))
+    return _zip_response(data, f"bangchung_{_safe(exam.code)}_{_safe(cand.code)}_co{flag_id}.zip")
+
+
+@router.get("/attempts/{attempt_id}/evidence.zip")
+def attempt_evidence_zip(attempt_id: int, request: Request, user: User = Depends(require_staff),
+                         db: Session = Depends(get_db)):
+    row = db.execute(select(Attempt, Candidate, Registration.exam_id, Exam)
+                     .join(Registration, Registration.id == Attempt.registration_id)
+                     .join(Candidate, Candidate.id == Registration.candidate_id)
+                     .join(Exam, Exam.id == Registration.exam_id)
+                     .where(Attempt.id == attempt_id)).first()
+    if not row:
+        raise HTTPException(404, "Không có phiên này.")
+    att, cand, exam_id, exam = row
+    flags = list(db.scalars(select(Flag).where(Flag.attempt_id == attempt_id).order_by(Flag.start_t)))
+    data, stats = _zip_evidence(db, request.app.state.settings, exam, [(att, cand, exam_id, flags)])
+    audit(db, request, user, "export_evidence", f"attempt:{attempt_id}", json.dumps(stats))
+    return _zip_response(data, f"bangchung_{_safe(exam.code)}_{_safe(cand.code)}.zip")
+
+
+@router.get("/exams/{exam_id}/evidence.zip")
+def exam_evidence_zip(exam_id: int, request: Request, user: User = Depends(require_staff),
+                      db: Session = Depends(get_db)):
+    """Cả kỳ thi. Gói có thể rất lớn: dừng ở ZIP_MAX_BYTES và ghi `truncated` vào manifest."""
+    exam = db.get(Exam, exam_id)
+    if not exam:
+        raise HTTPException(404, "Không có kỳ thi này.")
+    items = []
+    for a, c in _attempt_rows(db, exam_id):
+        flags = list(db.scalars(select(Flag).where(Flag.attempt_id == a.id).order_by(Flag.start_t)))
+        if flags:
+            items.append((a, c, exam_id, flags))
+    data, stats = _zip_evidence(db, request.app.state.settings, exam, items)
+    audit(db, request, user, "export_evidence", f"exam:{exam_id}", json.dumps(stats))
+    return _zip_response(data, f"bangchung_{_safe(exam.code)}_toan_ky.zip")
 
 
 @router.get("/exams/{exam_id}/review-queue")
