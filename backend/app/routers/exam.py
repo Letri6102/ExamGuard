@@ -18,7 +18,7 @@ from ..db import get_db
 from ..models import Answer, Attempt, Candidate, Exam, IdentityCheck, PaperItem, Question, Registration, SessionEvent
 from ..security import current_attempt, decode_token
 from ..services.facereg import FaceRegError
-from ..services.pipeline import clip_dir
+from ..services.pipeline import VIDEO_WHY, clip_dir
 from ..services.paper import generate_paper, grade, render_item, to_original
 
 router = APIRouter(prefix="/api/exam", tags=["exam"])
@@ -267,6 +267,8 @@ async def upload_clip(request: Request, file: UploadFile = File(...), t: float =
     s = request.app.state.settings
     if s.evidence_video != "flagged":
         raise HTTPException(404, "Kỳ thi không ghi video đoạn vi phạm.")
+    if why not in VIDEO_WHY:
+        raise HTTPException(400, "Lý do này không được ghi video.")
     _require_in_progress(db, att)
     exam_id = db.scalar(select(Registration.exam_id).where(Registration.id == att.registration_id))
     folder = clip_dir(s, exam_id, att.id)

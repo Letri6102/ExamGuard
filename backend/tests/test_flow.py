@@ -157,6 +157,11 @@ def test_full_flow(client):
                 data={"t": "12.5", "why": "PHONE", "cid": "w6-1", "part": "0"}, headers=CH)
     assert up.status_code == 200, up.text
     clip_name = up.json()["name"]
+    # sự kiện trình duyệt (rời tab, thoát toàn màn hình...) KHÔNG được kèm video: camera không thấy gì thêm
+    bad = c.post("/api/exam/clip", files={"file": ("clip.webm", b"webm-gia", "video/webm")},
+                 data={"t": "13", "why": "TAB_AWAY", "cid": "w6-2", "part": "0"}, headers=CH)
+    assert bad.status_code == 400, "rời tab thì không được ghi video"
+
     clips = c.get(f"/api/proctor/attempts/{row['id']}/clips", headers=H).json()
     assert [x["file"] for x in clips] == [clip_name] and clips[0]["why"] == "PHONE"
     vid = c.get(f"/api/proctor/attempts/{row['id']}/clips/{clip_name}", headers=H)

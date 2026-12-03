@@ -15,6 +15,7 @@ export const WHY_VI: Record<string, string> = {
   HEADPHONE: "Phát hiện tai nghe",
   BOOK: "Phát hiện sách / tài liệu",
   SCREEN: "Phát hiện màn hình hoặc thiết bị khác",
+  FLAGGED: "Phiên thi bị gắn cờ (nhiều dấu hiệu bất thường)",
 };
 
 export const whyLabel = (why: string) => WHY_VI[why] || why || "Không rõ lý do";

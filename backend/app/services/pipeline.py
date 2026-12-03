@@ -30,6 +30,11 @@ OBJECT_TTL = 15.0      # kết quả vật thể còn hiệu lực bao lâu (gi�
 # Luật chỉ server phát hiện được (trình duyệt không biết) -> đẩy cảnh báo tức thời cho thí sinh.
 # Các hành vi trình duyệt tự phát hiện (rời tab, dán, mất mặt...) được cảnh báo ngay trên máy, không qua server.
 SERVER_WARNINGS = ("PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN")
+# Vi phạm được phép kèm VIDEO (không làm mờ mặt): chỉ thứ camera nhìn thấy được. Danh sách này phải khớp
+# `VIDEO_WHY` ở frontend/src/monitor/monitor.ts, và server kiểm lại để client bị sửa cũng không đẩy video
+# cho sự kiện trình duyệt — ghi video lúc rời tab chỉ tốn riêng tư, không thêm bằng chứng nào.
+VIDEO_WHY = frozenset({"no_face", "multi_face", "head_away",
+                       "PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN", "FLAGGED"})
 # Bằng chứng: giữ khung trong RAM bao lâu, và mỗi lần ghi lấy tối đa bao nhiêu khung.
 # Một đoạn ±10 giây ~22 khung và phần sau còn đang tới, nên cả hai phải rộng hơn bản chùm 3–5 khung trước đây.
 EVIDENCE_KEEP_S = 45.0
@@ -254,8 +259,8 @@ class Pipeline:
                 out.append((st.attempt_id, {"type": "warning", "code": code}))
                 # Máy thí sinh không tự thấy điện thoại/màn hình phụ nên không tự ghi đoạn. Xin nó ghi:
                 # vòng đệm bên đó đã giữ sẵn 10 giây TRƯỚC, nên vẫn có phần trước lúc server phát hiện.
-                if code != "FLAGGED":
-                    out.append((st.attempt_id, {"type": "clip", "why": code}))
+                # FLAGGED cũng xin: đó là đúng thời điểm giám thị sẽ mở ra xem.
+                out.append((st.attempt_id, {"type": "clip", "why": code}))
         return out
 
     def _flag_logic(self, st: AttemptState, t_rel: float, reasons: list[dict], now: float) -> list[dict]:

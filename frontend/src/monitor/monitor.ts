@@ -53,6 +53,19 @@ type Opts = {
 const WINDOW_MS = (schema.window_seconds || 2) * 1000;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
+/**
+ * Vi phạm nào được ghi VIDEO. Chỉ những thứ **camera nhìn thấy được**.
+ *
+ * Rời tab, mất focus, thoát toàn màn hình, dán nội dung… đều xảy ra trong trình duyệt: lúc đó camera chỉ quay
+ * đúng cảnh thí sinh ngồi trước máy, xem lại không kết luận được gì. Ghi video cho chúng là trả giá riêng tư
+ * (video không làm mờ mặt) mà không thu được bằng chứng nào. Những sự kiện đó vẫn có **khung ảnh** mờ mặt và
+ * vẫn vào dòng thời gian của giám thị như cũ.
+ *
+ * `FLAGGED` nằm trong danh sách vì đó là thời điểm phiên bị gắn cờ — đúng lúc giám thị sẽ mở ra xem.
+ */
+const VIDEO_WHY = new Set(["no_face", "multi_face", "head_away",
+  "PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN", "FLAGGED"]);
+
 // Đoạn bằng chứng quanh một sự kiện: 10 giây trước + 10 giây sau, mỗi giây một khung (máy yếu: 2 giây).
 const CLIP_PRE_S = 10;
 const CLIP_POST_S = 10;
@@ -286,7 +299,8 @@ export class ExamMonitor {
     for (let i = 0; i < 3; i++) {
       this.timers.push(window.setTimeout(() => this.sendFrame(true, why, cid).catch(() => {}), i * 400));
     }
-    this.video?.capture(why, cid);   // video đoạn vi phạm (nếu bật): phần trước đã nằm sẵn trong RAM
+    // video chỉ cho vi phạm camera thấy được; sự kiện trình duyệt vẫn có khung ảnh như thường
+    if (VIDEO_WHY.has(why)) this.video?.capture(why, cid);
     // phần sau
     const step = this.clipStep();
     for (let dt = step; dt <= CLIP_POST_S * 1000; dt += step) {
