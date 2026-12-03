@@ -125,6 +125,14 @@ có mô hình cũng không bao giờ thấp hơn.
 `feature_schema.json`. Đây là cổng chặn có chủ ý: chỉ mô hình đã chứng minh hơn luật trên OEP (notebook 03) mới được
 chạy thật. Nạp thất bại → tự quay về `RuleScorer` (xem `load_scorer`), server vẫn chạy.
 
+**Hai cửa sau đang BẬT MẶC ĐỊNH trong nhánh phát triển này**, để chạy `uvicorn` trần là thử được ngay:
+`DEV_QUICK_LOGIN` mở `/api/auth/dev-login` + `/api/auth/dev-staff-login` (vào thẳng phiên thi, dashboard giám thị,
+trang quản trị — **không cần mã dự thi hay mật khẩu**) và hiện lối tắt ở trang chủ; `FUSION_ALLOW_UNVALIDATED` cho
+nạp `fusion_gru.onnx` thiếu `deploy_ok=1`, lúc đó `model_cut` lấy từ `FUSION_MODEL_CUT` (mặc định 0,5) chứ không
+phải từ notebook 03, nên **điểm rủi ro không có thang chuẩn**. Server cảnh báo cả hai ở dòng khởi động và ghi
+`AuditLog` mỗi lần dùng. **Trước khi chạy thi thật: `DEV_QUICK_LOGIN=0 FUSION_ALLOW_UNVALIDATED=0`.** Kiểm tra chiều
+và thứ tự đặc trưng thì không nới được — đó là tính đúng đắn, không phải chính sách.
+
 Điểm phiên: `risk_t = max(0.9 * risk_{t-1}, 100 * window_score)`. Gắn cờ khi `risk >= tier_thresholds[device_tier]`
 (`TIER_THRESHOLDS=low:70,mid:60,high:60`) — ngưỡng theo hạng máy để công bằng giữa thiết bị yếu/mạnh. Cờ đóng lại khi
 risk < 0,7 × ngưỡng.

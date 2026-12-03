@@ -37,8 +37,8 @@ function Home() {
       </div>
       {dev && (
         <div className="card">
-          <h3>Chế độ thử — bỏ qua đăng nhập</h3>
-          <p className="muted">Server đang chạy với <code>DEV_QUICK_LOGIN=1</code>. Bỏ biến môi trường đó đi là các
+          <h3>Vào nhanh — bỏ qua đăng nhập</h3>
+          <p className="muted">Đang bật mặc định cho tiện thử. Chạy server với <code>DEV_QUICK_LOGIN=0</code> là các
             lối tắt này biến mất và server trả 404.</p>
           <div className="row">
             <Link to="/exam/quick" className="shrink"><button className="secondary">Thí sinh SV001</button></Link>
