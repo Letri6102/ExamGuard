@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, apiBlob, fmtTime } from "../../api";
+import { AiFeatureSwitches, defaultsOf, useAiFeatureCatalog, type AiFeatureInfo, type AiFeatureValues } from "../../components/AiFeatures";
 import { Card, Err, STATUS_VI, StaffHeader, useLoad, useStaff } from "../../components/ui";
 
 const SAMPLE = `{
@@ -76,8 +77,14 @@ function Questions() {
   );
 }
 
-function ExamEditor({ exam, questions, onChange }: { exam: any; questions: any[]; onChange: () => void }) {
+function ExamEditor({ exam, questions, catalog, onChange }: { exam: any; questions: any[]; catalog: AiFeatureInfo[] | null; onChange: () => void }) {
   const [sel, setSel] = useState<number[]>(exam.question_ids);
+  const [ai, setAi] = useState<AiFeatureValues>(exam.ai_features || {});
+  const toggleAi = async (key: string, on: boolean) => {
+    const r = await api("staff", `/api/admin/exams/${exam.id}/ai-features`, { method: "PUT", json: { [key]: on } });
+    setAi(r.ai_features);
+    onChange();
+  };
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
   const roster = useLoad(() => api("staff", `/api/admin/exams/${exam.id}/candidates`), [exam.id]);
@@ -105,6 +112,9 @@ function ExamEditor({ exam, questions, onChange }: { exam: any; questions: any[]
             {STATUS_VI[s]}</button>
         ))}
       </div>
+      <h3>Tính năng AI giám sát</h3>
+      {catalog && <AiFeatureSwitches catalog={catalog} values={ai} onToggle={toggleAi}
+        note={"Lưu ngay khi bật/tắt. Server áp dụng tức thì; máy thí sinh áp dụng khi bắt đầu hoặc tải lại trang làm bài."} />}
       <h3>Câu hỏi trong đề ({sel.length})</h3>
       <div style={{ maxHeight: 240, overflow: "auto", border: "1px solid var(--line)", borderRadius: 8, padding: 8 }}>
         {questions.map((q) => (
@@ -141,9 +151,12 @@ function Exams() {
     shuffle_options: true, use_variants: true, allow_back: true, require_facereg: true });
   const [err, setErr] = useState("");
   const [open, setOpen] = useState<number | null>(null);
+  const catalog = useAiFeatureCatalog();
+  const [ai, setAi] = useState<AiFeatureValues>({});
   const create = async () => {
     try {
-      const r = await api("staff", "/api/admin/exams", { method: "POST", json: { ...f, per_question_seconds: f.per_question_seconds ? Number(f.per_question_seconds) : null } });
+      const r = await api("staff", "/api/admin/exams", { method: "POST", json: { ...f, per_question_seconds: f.per_question_seconds ? Number(f.per_question_seconds) : null,
+        ai_features: { ...defaultsOf(catalog.data || []), ...ai } } });
       setOpen(r.id);
       exams.reload();
       setErr("");
@@ -169,21 +182,25 @@ function Exams() {
           {flag("shuffle_questions", "Hoán vị câu")}{flag("shuffle_options", "Hoán vị đáp án")}{flag("use_variants", "Dùng cách diễn đạt khác")}
           {flag("allow_back", "Cho quay lại câu trước")}{flag("require_facereg", "Bắt buộc xác thực FaceReg")}
         </div>
+        <h3>Tính năng AI giám sát</h3>
+        {catalog.data && <AiFeatureSwitches catalog={catalog.data} values={ai}
+          onToggle={(k, on) => setAi({ ...ai, [k]: on })} note="Có thể đổi lại sau khi tạo, trong phần Sửa của kỳ thi." />}
         <p><button onClick={create}>Tạo</button></p>
-        <Err msg={err || exams.error} />
+        <Err msg={err || exams.error || catalog.error} />
       </Card>
       <Card title="Kỳ thi">
         <div className="table-wrap"><table>
-          <thead><tr><th>Mã</th><th>Tên</th><th>Số câu</th><th>Thí sinh</th><th>Trạng thái</th><th /></tr></thead>
+          <thead><tr><th>Mã</th><th>Tên</th><th>Số câu</th><th>Thí sinh</th><th>AI bật</th><th>Trạng thái</th><th /></tr></thead>
           <tbody>{(exams.data || []).map((e: any) => (
             <tr key={e.id}><td>{e.code}</td><td>{e.title}</td><td>{e.question_ids.length}</td><td>{e.registrations}</td>
+              <td>{catalog.data ? `${catalog.data.filter((x) => e.ai_features?.[x.key] ?? x.default).length}/${catalog.data.length}` : "–"}</td>
               <td>{STATUS_VI[e.status]}</td><td><button className="secondary" onClick={() => setOpen(open === e.id ? null : e.id)}>{open === e.id ? "Đóng" : "Sửa"}</button></td></tr>
           ))}</tbody>
         </table></div>
       </Card>
       {open && exams.data && qs.data && (() => {
         const ex = exams.data.find((x: any) => x.id === open);
-        return ex ? <ExamEditor key={ex.id + ":" + ex.question_ids.join(",")} exam={ex} questions={qs.data} onChange={exams.reload} /> : null;
+        return ex ? <ExamEditor key={ex.id + ":" + ex.question_ids.join(",")} exam={ex} questions={qs.data} catalog={catalog.data} onChange={exams.reload} /> : null;
       })()}
     </>
   );

@@ -67,6 +67,8 @@ class Exam(Base):
     use_variants: Mapped[bool] = mapped_column(Boolean, default=True)
     allow_back: Mapped[bool] = mapped_column(Boolean, default=True)
     require_facereg: Mapped[bool] = mapped_column(Boolean, default=True)
+    # tính năng AI bật/tắt (services/ai_features.py); chỉ lưu khóa đã đặt, khóa thiếu = mặc định
+    ai_features_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
     status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | open | closed
     created_at: Mapped[float] = mapped_column(Float, default=now)
     questions: Mapped[list[ExamQuestion]] = relationship(order_by="ExamQuestion.position", cascade="all, delete-orphan")

@@ -125,6 +125,11 @@ có mô hình cũng không bao giờ thấp hơn.
 `feature_schema.json`. Đây là cổng chặn có chủ ý: chỉ mô hình đã chứng minh hơn luật trên OEP (notebook 03) mới được
 chạy thật. Nạp thất bại → tự quay về `RuleScorer` (xem `load_scorer`), server vẫn chạy.
 
+Chế độ thử (`config.py`, TẮT mặc định, không bật trên máy thi thật): `FUSION_ALLOW_UNVALIDATED=1` cho nạp mô hình thiếu
+`deploy_ok` (khi đó `model_cut` lấy từ `FUSION_MODEL_CUT` nếu metadata không có — vẫn phải ∈ (0,1), metadata `features`
+vẫn phải khớp schema); `DEV_QUICK_LOGIN=1` mở `POST /api/auth/dev-login` để vào thẳng phiên thi không cần mã dự thi.
+Đường dẫn YOLO ghim được bằng `YOLO_MODEL` khi tự dò không thấy.
+
 Điểm phiên: `risk_t = max(0.9 * risk_{t-1}, 100 * window_score)`. Gắn cờ khi `risk >= tier_thresholds[device_tier]`
 (`TIER_THRESHOLDS=low:70,mid:60,high:60`) — ngưỡng theo hạng máy để công bằng giữa thiết bị yếu/mạnh. Cờ đóng lại khi
 risk < 0,7 × ngưỡng.
@@ -195,6 +200,11 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
 - `services/paper.py`: sinh đề riêng cho từng thí sinh (hoán vị câu/đáp án, tham số, cách diễn đạt) + watermark hiển
   thị + truy vết lộ đề (`find_watermarks`, dấu vân tay nội dung). `safe_eval`/`sample_params` là sandbox tính toán
   tham số — có test chặn thực thi mã.
+- `services/ai_features.py`: danh mục tính năng AI bật/tắt **theo kỳ thi** (`Exam.ai_features_json`, chỉ lưu khóa đã
+  đặt, thiếu = bật). Áp dụng ở cả hai đầu: máy thí sinh (`monitor.ts`, đọc từ `/api/exam/state`) không chạy/không gửi,
+  và pipeline che modality qua `FEATURE_MODALITY`, từ chối khung khi tắt `objects`, chỉ chấm luật khi tắt `fusion` —
+  để máy thí sinh cũ vẫn bị chặn. Tắt `face` vẫn phải dò mặt nếu còn gửi ảnh (pixel hóa mặt trước khi gửi).
+  Repo không có hệ migration: cột thêm vào bảng đã có phải khai báo ở `db._LATE_COLUMNS`.
 - `services/collusion.py`: phân tích sau giờ thi — chỉ số ω có điều kiện năng lực/độ khó, đáp án quy về đề gốc,
   ngưỡng Bonferroni, lọc trước bằng đáp án sai hiếm, DTW thời gian, nhóm Louvain (`networkx`).
 - `services/bus.py`: `InMemoryBus` (1 tiến trình) và `RedisBus` (Redis Streams, nhiều tiến trình), cùng `Hub` /

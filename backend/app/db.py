@@ -42,6 +42,7 @@ def create_all() -> None:
     from . import models  # noqa: F401  (đăng ký bảng)
 
     Base.metadata.create_all(engine)
+    _add_missing_columns()
     if engine.dialect.name == "postgresql":
         # Chuỗi đặc trưng theo thời gian: hypertable nếu có TimescaleDB (bỏ qua nếu không có)
         try:
@@ -52,6 +53,21 @@ def create_all() -> None:
             log.info("feature_windows là hypertable TimescaleDB")
         except Exception as e:  # noqa: BLE001
             log.info("Không dùng TimescaleDB (%s)", str(e).splitlines()[0])
+
+
+# create_all không thêm cột vào bảng đã có: các cột thêm sau khi đã có CSDL thật được bổ sung ở đây (bảng, cột, kiểu SQL)
+_LATE_COLUMNS = [("exams", "ai_features_json", "TEXT NOT NULL DEFAULT '{}'")]
+
+
+def _add_missing_columns() -> None:
+    from sqlalchemy import inspect
+
+    insp = inspect(engine)
+    for table, col, ddl in _LATE_COLUMNS:
+        if table in insp.get_table_names() and col not in {c["name"] for c in insp.get_columns(table)}:
+            with engine.begin() as c:
+                c.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}"))
+            log.info("Đã thêm cột %s.%s", table, col)
 
 
 def get_db() -> Iterator[Session]:

@@ -19,6 +19,9 @@ export type CandidateWarning = { code: WarningCode; count: number; mode: "toast"
 
 export type AnswerFeatures = () => Record<string, number>;
 
+/** Tính năng AI bật/tắt theo kỳ thi (server: services/ai_features.py). Khóa thiếu = bật. */
+export type AiFeatures = Partial<Record<"face" | "audio" | "browser" | "keystroke" | "objects" | "reverify" | "fusion" | "warnings", boolean>>;
+
 export type MonitorStatus = {
   net: NetStatus;
   faces: number;
@@ -41,6 +44,7 @@ type Opts = {
   questionArea: () => HTMLElement | null;
   reverify: { min: number; max: number };
   lowTier: boolean;
+  features?: AiFeatures;
   onStatus: (s: MonitorStatus) => void;
   onEvent?: (e: GuardEvent) => void;
   onWarning?: (w: CandidateWarning) => void;
@@ -75,6 +79,9 @@ export class ExamMonitor {
   status: MonitorStatus = { net: "offline", faces: 0, audio: "off", fullscreen: false, lagMs: 0, framesSent: 0,
     lastIdentity: "", windowsSent: 0, degraded: false };
 
+  /** Tính năng có bật cho kỳ thi này không (mặc định bật). */
+  private on = (k: keyof AiFeatures) => this.o.features?.[k] ?? true;
+
   constructor(o: Opts) {
     this.o = o;
     this.transport = new Transport(o.token, o.attemptId, (s) => this.update({ net: s }),
@@ -82,9 +89,9 @@ export class ExamMonitor {
     const w = o.warnings || { enabled: true, cooldown: 30, counts: {}, save: () => {} };
     this.policy = new WarningPolicy(w.cooldown, w.counts, w.save);
     this.guard = new BrowserGuard({
-      questionArea: o.questionArea, t0: this.t0, onReturn: () => this.burst("return"),
+      questionArea: o.questionArea, t0: this.t0, onReturn: () => { if (this.on("browser")) this.burst("return"); },
       onEvent: (e) => {
-        const code = warningForGuardEvent(e.k, e.d);
+        const code = this.on("browser") ? warningForGuardEvent(e.k, e.d) : null;
         if (code) this.warn(code, "client");
         o.onEvent?.(e);
       },
@@ -122,7 +129,7 @@ export class ExamMonitor {
     this.guard.requestFullscreen().then(() => this.update({ fullscreen: this.guard.isFullscreen() }));
     this.transport.start();
     // VAD tải mô hình ở nền; giám sát hình ảnh/trình duyệt chạy ngay
-    this.audio.start(this.o.stream, !this.o.lowTier).catch(() => {}).then(() => this.update({ audio: this.audio.mode }));
+    if (this.on("audio")) this.audio.start(this.o.stream, !this.o.lowTier).catch(() => {}).then(() => this.update({ audio: this.audio.mode }));
     const rafLoop = (t: number) => {
       const gap = t - this.lastRaf;
       // tab bị ẩn thì trình duyệt ngừng vẽ: không tính là máy chậm
@@ -132,10 +139,11 @@ export class ExamMonitor {
     };
     this.rafId = requestAnimationFrame(rafLoop);
     this.o.stream.getVideoTracks().forEach((tr) => tr.addEventListener("ended", () => this.warn("CAMERA_OFF", "client")));
-    this.loopFace();
+    // Dò mặt vẫn chạy khi tắt "face" nếu còn gửi ảnh (phải pixel hóa mặt TRƯỚC khi gửi) hoặc còn xác thực lại
+    if (this.on("face") || this.on("objects") || this.on("reverify")) this.loopFace();
     this.timers.push(window.setInterval(() => this.emitWindow(), WINDOW_MS));
-    this.scheduleSample();
-    this.scheduleReverify(rand(20, 40));
+    if (this.on("objects")) this.scheduleSample();
+    if (this.on("reverify")) this.scheduleReverify(rand(20, 40));
   }
 
   // ------------------------------------------------------------ khuôn mặt 1 fps
@@ -146,6 +154,12 @@ export class ExamMonitor {
     this.busyMs += performance.now() - t;
     this.lastFaces = faces;
     const now = this.elapsed();
+    if (!this.on("face")) {  // chỉ giữ khung mặt cho pixel hóa / crop; không đặc trưng, không chùm, không cảnh báo
+      if (faces.length && this.missingSince && now - this.missingSince >= 5) this.reverify("reappear");
+      this.missingSince = faces.length ? 0 : this.missingSince || now;
+      this.timers.push(window.setTimeout(() => this.loopFace(), this.faceInterval));
+      return;
+    }
     const main = faces[0];
     const p = main ? pose(main) : { yaw: 0, pitch: 0 };
     this.faceSamples.push({ t: now, count: faces.length, yaw: p.yaw, pitch: p.pitch,
@@ -194,7 +208,7 @@ export class ExamMonitor {
   /** 3–5 khung cách nhau 400 ms; tối đa một chùm mỗi 15 giây. */
   burst(why: string) {
     const now = this.elapsed();
-    if (now < this.burstUntil || this.stopped) return;
+    if (now < this.burstUntil || this.stopped || !this.on("objects")) return;
     this.burstUntil = now + 15;
     this.extraEvents.push({ t: Math.round(now * 10) / 10, k: "burst", d: { why } });
     const n = 3 + Math.floor(Math.random() * 3);
@@ -210,7 +224,7 @@ export class ExamMonitor {
   private reverifyBusy = false;
 
   async reverify(reason: "periodic" | "reappear") {
-    if (this.stopped) return;
+    if (this.stopped || !this.on("reverify")) return;
     if (this.reverifyBusy) {
       if (reason === "periodic") this.scheduleReverify(15); // không để mất lịch định kỳ
       return;
@@ -248,6 +262,7 @@ export class ExamMonitor {
     const audio = this.audio.window();
     if (audio.available) for (const code of this.detector.speech(audio.values.speech_ratio)) this.warn(code, "client");
     const g = this.guard.window();
+    const browserOn = this.on("browser"), keyOn = this.on("keystroke");
     const answer = this.o.answerFeatures();
     const lag = Math.max(0, this.lagMax);
     this.lagMax = 0;
@@ -261,10 +276,12 @@ export class ExamMonitor {
     this.transport.offlineInWindow = false;
     const w = {
       t: this.windowIndex++,
-      v: { ...face, ...audio.values, ...g.browser, ...g.keystroke, ...answer, lag_ms: lag, offline: offline ? 1 : 0,
-        monitor_load: load },
-      m: { face: faceAvail ? 1 : 0, audio: audio.available ? 1 : 0, browser: 1, keystroke: 1, answer: 1, system: 1 },
-      ev: [...g.events, ...this.extraEvents.splice(0)],
+      // tính năng tắt: không gửi giá trị của nó, mask = 0 để server bỏ qua luật tương ứng
+      v: { ...(this.on("face") ? face : {}), ...(audio.available ? audio.values : {}), ...(browserOn ? g.browser : {}),
+        ...(keyOn ? g.keystroke : {}), ...answer, lag_ms: lag, offline: offline ? 1 : 0, monitor_load: load },
+      m: { face: faceAvail && this.on("face") ? 1 : 0, audio: audio.available ? 1 : 0, browser: browserOn ? 1 : 0,
+        keystroke: keyOn ? 1 : 0, answer: 1, system: 1 },
+      ev: [...(browserOn ? g.events : []), ...this.extraEvents.splice(0)],
     };
     this.transport.pushWindow(w);
     this.update({ lagMs: Math.round(lag), fullscreen: this.guard.isFullscreen(), degraded, windowsSent: this.windowIndex });

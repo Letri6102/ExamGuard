@@ -18,7 +18,8 @@ from sqlalchemy import insert, select, update
 
 from .. import db as dbmod
 from ..config import Settings
-from ..models import Attempt, FeatureWindow, Flag, Registration, SessionEvent
+from ..models import Attempt, Exam, FeatureWindow, Flag, Registration, SessionEvent
+from . import ai_features
 from .bus import CandidateHub, Hub, InMemoryBus
 from .risk import FeatureSpec, FusionScorer, RuleScorer, load_scorer, update_risk
 from .vision import load_detector
@@ -56,6 +57,7 @@ class AttemptState:
     burst: deque = field(default_factory=lambda: deque(maxlen=40))  # (thời điểm, t_rel, jpeg) khung chùm sự kiện
     last_t_index: int = -1
     warned: dict[str, float] = field(default_factory=dict)  # mã cảnh báo -> lần gửi gần nhất
+    features: dict[str, bool] = field(default_factory=lambda: dict(ai_features.DEFAULTS))  # bật/tắt theo kỳ thi
 
 
 class Pipeline:
@@ -98,6 +100,9 @@ class Pipeline:
     async def ingest_frame(self, attempt_id: int, jpeg: bytes, t_rel: float, high: bool, reason: str = "") -> bool:
         if len(jpeg) > 300_000:
             return False
+        st = await self.state(attempt_id)
+        if st is not None and not st.features.get("objects", True):
+            return False  # kỳ thi tắt phát hiện vật thể: không nhận khung (kể cả máy thí sinh cũ vẫn gửi)
         return await self.bus.publish_frame({"a": attempt_id, "t": t_rel, "hi": high, "why": reason, "jpeg": jpeg,
                                              "rx": time.time()}, high)
 
@@ -114,10 +119,11 @@ class Pipeline:
             if not row:
                 return None
             att, exam_id = row
+            feats = ai_features.resolve(db.scalar(select(Exam.ai_features_json).where(Exam.id == exam_id)))
             open_flag = db.scalar(select(Flag.id).where(Flag.attempt_id == attempt_id, Flag.status == "open",
                                                         Flag.end_t >= 0).order_by(Flag.id.desc()).limit(1))
         thr = self.s.tier_thresholds.get(att.device_tier, self.s.flag_threshold)
-        st = AttemptState(attempt_id, exam_id, att.device_tier, thr, risk=att.risk, peak=att.risk_peak)
+        st = AttemptState(attempt_id, exam_id, att.device_tier, thr, risk=att.risk, peak=att.risk_peak, features=feats)
         st.open_flag = open_flag if att.risk >= 0.7 * thr else None
         if isinstance(self.scorer, FusionScorer):
             st.h = self.scorer.init_state()
@@ -130,6 +136,15 @@ class Pipeline:
             if st:
                 self.states[attempt_id] = st
         return st
+
+    def set_exam_features(self, exam_id: int, feats: dict[str, bool]) -> None:
+        """Quản trị đổi bật/tắt: áp dụng ngay cho các phiên đang giữ trong RAM của kỳ thi đó."""
+        for st in self.states.values():
+            if st.exam_id == exam_id:
+                st.features = dict(feats)
+                if not feats.get("objects", True):
+                    st.objects.clear()
+                    st.burst.clear()
 
     def forget(self, attempt_id: int) -> None:
         self.states.pop(attempt_id, None)
@@ -179,7 +194,12 @@ class Pipeline:
             values.update(sv)
             masks.update(sm)
             masks.setdefault("answer", 1)
-            if isinstance(self.scorer, FusionScorer):
+            for feat, modality in ai_features.FEATURE_MODALITY.items():
+                if not st.features.get(feat, True):  # tính năng bị tắt: luật của modality đó không được dùng
+                    masks[modality] = 0
+            if isinstance(self.scorer, FusionScorer) and not st.features.get("fusion", True):
+                prob, reasons = self.scorer.rules.score(values, masks)
+            elif isinstance(self.scorer, FusionScorer):
                 prob, reasons, st.h = self.scorer.score(values, masks, st.h)
             else:
                 prob, reasons = self.scorer.score(values, masks)
@@ -214,7 +234,7 @@ class Pipeline:
                 self.latencies.append(time.time() - rx)
 
     def _server_warnings(self, st: AttemptState, reasons: list[dict], flag_ops: list[dict], now: float) -> list[tuple[int, dict]]:
-        if not self.s.candidate_warnings:
+        if not self.s.candidate_warnings or not st.features.get("warnings", True):
             return []
         codes = [r["code"] for r in reasons if r["code"] in SERVER_WARNINGS]
         if self.s.warn_on_flag and any(op["op"] == "create" for op in flag_ops):

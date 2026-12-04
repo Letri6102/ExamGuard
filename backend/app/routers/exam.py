@@ -16,6 +16,7 @@ from .. import db as dbmod
 from ..db import get_db
 from ..models import Answer, Attempt, Candidate, Exam, IdentityCheck, PaperItem, Question, Registration, SessionEvent
 from ..security import current_attempt, decode_token
+from ..services import ai_features
 from ..services.facereg import FaceRegError
 from ..services.paper import generate_paper, grade, render_item, to_original
 
@@ -53,6 +54,7 @@ def state(request: Request, att: Attempt = Depends(current_attempt), db: Session
     exam, cand, _ = _ctx(db, att)
     fr = request.app.state.facereg
     total = len(exam.questions)
+    feats = ai_features.resolve(exam.ai_features_json)
     answered_pos = [pos for (pos,) in db.execute(
         select(PaperItem.position).join(Answer, (Answer.attempt_id == PaperItem.attempt_id) & (Answer.question_id == PaperItem.question_id))
         .where(PaperItem.attempt_id == att.id, Answer.value_json.not_in(["null", '""', "[]"])))]
@@ -69,7 +71,8 @@ def state(request: Request, att: Attempt = Depends(current_attempt), db: Session
         "progress": {"answered": len(answered_pos), "answered_positions": sorted(answered_pos), "total": total},
         "reverify": {"min": request.app.state.settings.reverify_min_seconds,
                      "max": request.app.state.settings.reverify_max_seconds},
-        "warnings": {"enabled": request.app.state.settings.candidate_warnings,
+        "ai_features": feats,
+        "warnings": {"enabled": request.app.state.settings.candidate_warnings and feats["warnings"],
                      "cooldown": request.app.state.settings.warning_cooldown_seconds},
         "schema_version": request.app.state.settings.schema["version"],
     }
@@ -259,7 +262,8 @@ async def reverify(request: Request, image: UploadFile = File(...), reason: str 
     s = request.app.state.settings
     nxt = random.randint(s.reverify_min_seconds, s.reverify_max_seconds)
     fr = request.app.state.facereg
-    if not fr.enabled or not att.facereg_token:
+    exam, _, _ = _ctx(db, att)
+    if not fr.enabled or not att.facereg_token or not ai_features.resolve(exam.ai_features_json)["reverify"]:
         return {"status": "SKIPPED", "next_in": nxt}
     data = await image.read(400_000)
     res = await fr.reverify(att.facereg_token, data)
