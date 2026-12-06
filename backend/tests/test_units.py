@@ -246,6 +246,17 @@ def test_yolo_summary(tmp_path):
     assert res[0]["obj_phone"] == pytest.approx(0.66) and res[0]["obj_person_extra"] == pytest.approx(0.7)
     assert res[0]["obj_book"] == 0.0 and "obj_headphone" not in res[0]
 
+    # detect: cùng xác suất nhóm + hộp đã NMS, quy về ảnh gốc 320x240 (letterbox đệm 40 px trên/dưới)
+    full = det.detect([jpg, b"not a jpeg"])
+    assert full[1] == (None, [])
+    summary, boxes = full[0]
+    assert summary == res[0]
+    assert json.loads(json.dumps(boxes)) == boxes  # được ghi ra file JSON cạnh ảnh bằng chứng
+    assert [(b["group"], b["conf"]) for b in boxes] == [("obj_person_extra", 0.9), ("obj_person_extra", 0.7), ("obj_phone", 0.66)]
+    phone = boxes[2]
+    assert phone["label"] == "cell phone"
+    assert phone["box"] == pytest.approx([145 / 320, 135 / 240, 175 / 320, 185 / 240], abs=1e-3)
+
 
 def test_schema_contract():
     s = load_settings().schema

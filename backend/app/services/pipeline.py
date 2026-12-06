@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -31,6 +32,8 @@ OBJECT_TTL = 15.0      # kết quả vật thể còn hiệu lực bao lâu (gi�
 # Luật chỉ server phát hiện được (trình duyệt không biết) -> đẩy cảnh báo tức thời cho thí sinh.
 # Các hành vi trình duyệt tự phát hiện (rời tab, dán, mất mặt...) được cảnh báo ngay trên máy, không qua server.
 SERVER_WARNINGS = ("PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN")
+EVIDENCE_PER_SAVE = 30   # khung ghi mỗi lần (chùm ~10 khung/5 s, cửa sổ 20 s)
+EVIDENCE_PER_FLAG = 60   # tổng khung giữ cho một cờ
 WINDOW = 2.0
 
 
@@ -54,7 +57,8 @@ class AttemptState:
     flag_evidence: list[str] = field(default_factory=list)
     last_push: float = -1.0
     last_push_at: float = 0.0
-    burst: deque = field(default_factory=lambda: deque(maxlen=40))  # (thời điểm, t_rel, jpeg) khung chùm sự kiện
+    # (thời điểm, t_rel, jpeg, meta) khung chùm sự kiện; meta = lý do chụp + hộp mặt + hộp YOLO, ghi cạnh ảnh khi có cờ
+    burst: deque = field(default_factory=lambda: deque(maxlen=60))
     last_t_index: int = -1
     warned: dict[str, float] = field(default_factory=dict)  # mã cảnh báo -> lần gửi gần nhất
     features: dict[str, bool] = field(default_factory=lambda: dict(ai_features.DEFAULTS))  # bật/tắt theo kỳ thi
@@ -70,6 +74,7 @@ class Pipeline:
         self.bus = bus or InMemoryBus(settings.frame_queue_max)
         self.hub = hub or Hub()
         self.candidates = CandidateHub()
+        self._evidence_seq = 0
         self.states: dict[int, AttemptState] = {}
         self.tasks: list[asyncio.Task] = []
         self.latencies: deque = deque(maxlen=5000)   # giây: nhận cửa sổ -> cập nhật dashboard
@@ -97,13 +102,16 @@ class Pipeline:
             n += 1
         return n
 
-    async def ingest_frame(self, attempt_id: int, jpeg: bytes, t_rel: float, high: bool, reason: str = "") -> bool:
+    async def ingest_frame(self, attempt_id: int, jpeg: bytes, t_rel: float, high: bool, reason: str = "",
+                           faces: list[list[float]] | None = None) -> bool:
+        """`faces`: hộp khuôn mặt máy thí sinh đã dò (chuẩn hóa [x, y, w, h]) — chỉ để vẽ lên khung bằng chứng."""
         if len(jpeg) > 300_000:
             return False
         st = await self.state(attempt_id)
         if st is not None and not st.features.get("objects", True):
             return False  # kỳ thi tắt phát hiện vật thể: không nhận khung (kể cả máy thí sinh cũ vẫn gửi)
         return await self.bus.publish_frame({"a": attempt_id, "t": t_rel, "hi": high, "why": reason, "jpeg": jpeg,
+                                             "faces": _clean_faces(faces),
                                              "rx": time.time()}, high)
 
     def on_identity(self, attempt_id: int, status: str, score: float | None) -> None:
@@ -268,16 +276,20 @@ class Pipeline:
         folder.mkdir(parents=True, exist_ok=True)
         names = []
         cutoff = time.time() - 20
-        for at, t_rel, jpeg in list(st.burst):
+        for at, t_rel, jpeg, meta in list(st.burst):
             if at < cutoff:
                 continue
-            name = f"flag{flag_id}_{t_rel:.0f}_{int(at * 1000) % 100000}.jpg"
-            if name in st.flag_evidence:
-                continue
+            # khung chùm cách nhau ~0,5 s và được xử lý cùng lô: tên phải phân biệt tới 0,1 s + số thứ tự
+            self._evidence_seq += 1
+            name = f"flag{flag_id}_{int(t_rel * 10):06d}_{self._evidence_seq % 100000:05d}.jpg"
             (folder / name).write_bytes(jpeg)
+            try:  # thông tin vẽ kèm là phụ: hỏng thì vẫn giữ ảnh, không được làm hỏng cả lô ghi CSDL
+                (folder / (name[:-4] + ".json")).write_text(json.dumps({"t": round(t_rel, 2), **meta}), encoding="utf-8")
+            except (TypeError, ValueError, OSError):
+                log.exception("Không ghi được thông tin hộp cho %s", name)
             names.append(name)
         st.burst.clear()
-        return names[-12:]
+        return names[-EVIDENCE_PER_SAVE:]
 
     def _flush(self, rows, events, flag_ops, states, now) -> None:
         with dbmod.SessionLocal() as db:
@@ -303,7 +315,7 @@ class Pipeline:
                         f.reasons_json = json.dumps(st.flag_reasons.most_common(8), ensure_ascii=False)
                         new = self._save_evidence(st, f.id)
                         if new:
-                            st.flag_evidence = (st.flag_evidence + new)[-24:]
+                            st.flag_evidence = (st.flag_evidence + new)[-EVIDENCE_PER_FLAG:]
                             f.evidence_json = json.dumps(st.flag_evidence)
                     if op["op"] == "close":
                         st.open_flag = None
@@ -331,8 +343,11 @@ class Pipeline:
 
     async def _process_frames(self, frames: list[dict]) -> None:
         now = time.time()
-        results = await asyncio.to_thread(self.detector.predict, [f["jpeg"] for f in frames]) if self.detector else [None] * len(frames)
-        for f, res in zip(frames, results):
+        if self.detector is None:
+            results: list[tuple[dict | None, list[dict]]] = [(None, [])] * len(frames)
+        else:
+            results = await asyncio.to_thread(self.detector.detect, [f["jpeg"] for f in frames])
+        for f, (res, boxes) in zip(frames, results):
             st = await self.state(int(f["a"]))
             if st is None:
                 continue
@@ -341,8 +356,9 @@ class Pipeline:
             if res:
                 for g, conf in res.items():
                     st.objects[g] = (conf, now)
-            if f.get("hi") and self.s.evidence_frames == "flagged":
-                st.burst.append((now, float(f.get("t", 0)), f["jpeg"]))  # chỉ giữ tạm trong RAM, ghi khi có cờ
+            if f.get("hi") and self.s.evidence_frames == "flagged":  # chỉ giữ tạm trong RAM, ghi khi có cờ
+                meta = {"why": f.get("why", ""), "faces": f.get("faces") or [], "detections": boxes}
+                st.burst.append((now, float(f.get("t", 0)), f["jpeg"], meta))
             # khung không được lưu xuống đĩa ở bước này
 
     # ------------------------------------------------------------------ thống kê
@@ -370,6 +386,30 @@ def _insert_ignore(db, model):
 
         return pg_insert(model).on_conflict_do_nothing()
     return insert(model).prefix_with("OR IGNORE")
+
+
+def _clean_faces(faces) -> list[list[float]]:
+    """Hộp mặt từ máy thí sinh là dữ liệu không tin cậy: tối đa 6 hộp, mỗi hộp 4 số trong [0, 1]."""
+    out = []
+    for f in (faces or [])[:6]:
+        try:
+            box = [min(1.0, max(0.0, float(v))) for v in f[:4]]
+        except (TypeError, ValueError):
+            continue
+        if len(box) == 4 and all(math.isfinite(v) for v in box):
+            out.append([round(v, 4) for v in box])
+    return out
+
+
+def evidence_meta(settings: Settings, attempt_id: int, name: str) -> dict:
+    """Thông tin vẽ kèm một khung bằng chứng (thời điểm, lý do chụp, hộp mặt, hộp YOLO); khung cũ không có thì rỗng."""
+    p = evidence_path(settings, attempt_id, name).with_suffix(".json")
+    try:
+        meta = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    return {"name": name, "t": meta.get("t"), "why": meta.get("why", ""), "faces": meta.get("faces", []),
+            "detections": meta.get("detections", [])}
 
 
 def evidence_path(settings: Settings, attempt_id: int, name: str) -> Path:

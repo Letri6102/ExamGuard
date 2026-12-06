@@ -438,3 +438,25 @@ button.switch[aria-checked="true"]::after { transform: translateX(20px); }
   .card { padding: 16px; }
   .page-head h1 { font-size: 20px; }
 }
+
+/* ---------- Trình xem bằng chứng (chuỗi khung + hộp phát hiện) ---------- */
+.player { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); padding: 12px; outline: none; }
+.player:focus-visible { box-shadow: var(--ring); }
+.player-stage { position: relative; background: #000; border-radius: 6px; overflow: hidden; min-height: 180px; max-width: 760px; margin: 0 auto; }
+.player-canvas { width: 100%; display: block; }
+.player-loading { position: absolute; inset: 0; display: grid; place-items: center; color: #cbd5e1; font-size: 13px; }
+.player-overlay { position: absolute; left: 8px; bottom: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+.player-overlay span { background: rgba(15, 23, 42, .78); color: #fff; font-size: 12px; font-weight: 600; padding: 3px 8px; border-radius: 6px; }
+.player-controls { display: flex; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.player-controls input[type=range] { flex: 1 1 200px; padding: 0; accent-color: var(--brand); border: 0; box-shadow: none; }
+.player-speed { width: auto; padding: 4px 8px; }
+.player-ticks { position: relative; height: 12px; margin: 6px 4px 0; }
+.player-ticks .tick { position: absolute; top: 2px; width: 6px; height: 8px; padding: 0; margin-left: -3px; border-radius: 2px;
+  border: 0; background: var(--line-strong); }
+.player-ticks .tick.hit { background: var(--danger); }
+.player-ticks .tick.cur { background: var(--brand); height: 12px; top: 0; }
+.player-ticks .tick:hover:not(:disabled) { background: var(--brand); border: 0; }
+.player-foot { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 10px; align-items: center; }
+.det-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px;
+  border: 1px solid; color: var(--ink-2); background: var(--surface-2); }
+.det-chip i { width: 8px; height: 8px; border-radius: 2px; }

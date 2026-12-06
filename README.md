@@ -82,7 +82,7 @@ FaceReg → **sinh đề riêng** (hoán vị câu, hoán vị đáp án, tham s
 | Nhịp gõ | dwell/flight, loại phím ảo của bộ gõ (Unikey, EVKey, Telex/VNI của hệ điều hành) | đã chuẩn hóa theo 60 s đầu + lượng tử hóa + nhiễu Laplace |
 | Trình duyệt | rời tab, mất focus, thoát toàn màn hình, thu nhỏ cửa sổ, đổi màn hình, cố dán/kéo thả/sao chép, gõ sau khi quay lại | số đếm + sự kiện |
 | Bài làm | đổi câu, đổi đáp án, thời gian so với độ khó | số |
-| Khung hình | 320 px, **mặt bị pixel hóa trên máy**, mỗi 5–10 s ngẫu nhiên + chùm 3–5 khung khi có sự kiện | JPEG ~10 KB |
+| Khung hình | 320 px, **mặt bị pixel hóa trên máy**, mỗi 5–10 s ngẫu nhiên + chùm 10 khung (2 khung/s trong 5 s) khi có sự kiện, kèm tọa độ hộp khuôn mặt | JPEG ~10 KB |
 | Watchdog | đo độ trễ khung hình giao diện; chậm → giảm tần suất | `lag_ms`, `monitor_load` |
 
 **Cảnh báo tức thời cho thí sinh** (`frontend/src/monitor/warnings.ts`): khi phát hiện hành vi, màn hình thí sinh hiện cảnh báo

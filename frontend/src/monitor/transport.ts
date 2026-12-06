@@ -120,12 +120,12 @@ export class Transport {
   }
 
   /** Khung mờ mặt. hi = chùm sự kiện (giữ lại khi mất mạng ngắn), lo = mẫu định kỳ (bỏ khi mất mạng). */
-  sendFrame(jpegB64: string, t: number, hi: boolean, why: string): void {
-    const msg = { type: "frame", jpeg: jpegB64, t, hi, why };
+  sendFrame(jpegB64: string, t: number, hi: boolean, why: string, faces: number[][] = []): void {
+    const msg = { type: "frame", jpeg: jpegB64, t, hi, why, faces };
     if (this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 2_000_000) {
       this.ws.send(JSON.stringify(msg));
       this.framesSent++;
-    } else if (hi && this.hiFrames.length < 15) {
+    } else if (hi && this.hiFrames.length < 30) {  // giữ được ~3 chùm sự kiện khi mất mạng
       this.hiFrames.push(msg);
     } else {
       this.framesDropped++;

@@ -1,7 +1,8 @@
 /**
  * Điều phối giám sát trên máy thí sinh (chỉ việc nhẹ; phần nặng ở server):
  *   BlazeFace 1 fps · VAD · nhịp gõ · sự kiện trình duyệt  -> vector 54 chiều mỗi 2 giây
- *   khung 320px đã làm mờ mặt mỗi 5–10 giây (ngẫu nhiên) + chùm 3–5 khung khi có sự kiện
+ *   khung 320px đã làm mờ mặt mỗi 5–10 giây (ngẫu nhiên) + chùm ~2 khung/giây trong 5 giây khi có sự kiện
+ *   (kèm hộp khuôn mặt để giám thị xem lại bằng chứng có vẽ khung)
  *   ảnh crop mặt mỗi 1–3 phút (ngẫu nhiên) + khi mặt xuất hiện lại -> FaceReg xác thực lại
  *   watchdog: giao diện làm bài chậm -> giảm tần suất (vẫn một luồng duy nhất)
  */
@@ -52,6 +53,9 @@ type Opts = {
 };
 
 const WINDOW_MS = (schema.window_seconds || 2) * 1000;
+const BURST_FRAMES = 10;      // chùm khung khi có sự kiện: 10 khung cách 500 ms = 5 giây phát lại được
+const BURST_GAP_MS = 500;
+const BURST_COOLDOWN_S = 15;  // tối đa một chùm mỗi 15 giây
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
 export class ExamMonitor {
@@ -188,11 +192,14 @@ export class ExamMonitor {
   // ------------------------------------------------------------ khung mờ mặt
   private async sendFrame(hi: boolean, why: string) {
     const t = performance.now();
-    const blob = await blurredFrame(this.o.video, this.lastFaces);
+    const faces = this.lastFaces;
+    const blob = await blurredFrame(this.o.video, faces);
     this.busyMs += performance.now() - t;
     if (!blob) return;
     const b64 = await blobToB64(blob);
-    this.transport.sendFrame(b64, this.elapsed(), hi, why);
+    // chỉ tọa độ hộp (chuẩn hóa), không có ảnh mặt: để vẽ khung lên ảnh bằng chứng đã làm mờ
+    const boxes = faces.map((f) => [f.x, f.y, f.w, f.h].map((v) => Math.round(v * 1e4) / 1e4));
+    this.transport.sendFrame(b64, this.elapsed(), hi, why, boxes);
     this.update({ framesSent: this.transport.framesSent });
   }
 
@@ -205,14 +212,15 @@ export class ExamMonitor {
     }, delay));
   }
 
-  /** 3–5 khung cách nhau 400 ms; tối đa một chùm mỗi 15 giây. */
+  /** Chùm BURST_FRAMES khung cách BURST_GAP_MS; tối đa một chùm mỗi BURST_COOLDOWN_S giây. */
   burst(why: string) {
     const now = this.elapsed();
     if (now < this.burstUntil || this.stopped || !this.on("objects")) return;
-    this.burstUntil = now + 15;
+    this.burstUntil = now + BURST_COOLDOWN_S;
     this.extraEvents.push({ t: Math.round(now * 10) / 10, k: "burst", d: { why } });
-    const n = 3 + Math.floor(Math.random() * 3);
-    for (let i = 0; i < n; i++) this.timers.push(window.setTimeout(() => this.sendFrame(true, why).catch(() => {}), i * 400));
+    for (let i = 0; i < BURST_FRAMES; i++) {
+      this.timers.push(window.setTimeout(() => { if (!this.stopped) this.sendFrame(true, why).catch(() => {}); }, i * BURST_GAP_MS));
+    }
   }
 
   // ------------------------------------------------------------ xác thực lại bằng FaceReg

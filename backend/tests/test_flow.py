@@ -119,7 +119,8 @@ def test_full_flow(client):
     with c.websocket_connect(f"/ws/exam?token={ctoken}") as ws:
         ws.send_json({"type": "windows", "windows": [window(i) for i in range(3)]})
         assert ws.receive_json()["t"] == 2
-        ws.send_json({"type": "frame", "hi": True, "t": 6.0, "jpeg": base64.b64encode(jpeg_bytes()).decode(), "id": 1})
+        ws.send_json({"type": "frame", "hi": True, "t": 6.0, "jpeg": base64.b64encode(jpeg_bytes()).decode(), "id": 1,
+                      "why": "multi_face", "faces": [[0.1, 0.2, 0.3, 0.4], [2, "x"], [-1, 0.5, 0.5, 0.5]]})
         assert ws.receive_json()["ok"]
         ws.send_json({"type": "windows", "windows": [window(3, hidden_sec=2, tab_switches=1, chars_after_return=45,
                                                              paste_attempts=1)]})
@@ -152,6 +153,11 @@ def test_full_flow(client):
     ev = c.get(f"/api/proctor/flags/{flag['id']}/evidence/{flag['evidence'][0]}", headers=H)
     assert ev.status_code == 200 and ev.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/proctor/flags/{flag['id']}/evidence/..%2F..%2Fx.jpg", headers=H).status_code == 404
+    # thông tin vẽ kèm khung: lý do chụp, hộp mặt đã lọc (hộp hỏng bị bỏ, số kẹp về [0, 1]), hộp YOLO (chưa có mô hình)
+    meta = c.get(f"/api/proctor/flags/{flag['id']}/evidence-meta", headers=H).json()
+    assert [m["name"] for m in meta] == flag["evidence"]
+    assert meta[0]["t"] == 6.0 and meta[0]["why"] == "multi_face" and meta[0]["detections"] == []
+    assert meta[0]["faces"] == [[0.1, 0.2, 0.3, 0.4], [0.0, 0.5, 0.5, 0.5]]
     c.post(f"/api/proctor/flags/{flag['id']}/review", json={"status": "confirmed", "note": "đã xem"}, headers=H)
     audit = c.get("/api/admin/audit", headers=H).json()
     assert any(a["action"] == "view_evidence" for a in audit)

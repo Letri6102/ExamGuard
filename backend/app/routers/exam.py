@@ -328,8 +328,9 @@ async def ws_exam(ws: WebSocket, token: str = ""):
                     jpeg = base64.b64decode(msg.get("jpeg", ""), validate=True)
                 except (binascii.Error, ValueError):
                     continue
+                faces = msg.get("faces")
                 ok = await pipe.ingest_frame(attempt_id, jpeg, float(msg.get("t", 0)), bool(msg.get("hi")),
-                                             str(msg.get("why", ""))[:32])
+                                             str(msg.get("why", ""))[:32], faces if isinstance(faces, list) else None)
                 if msg.get("id") is not None:
                     await ws.send_json({"type": "frame_ack", "id": msg["id"], "ok": ok})
             elif kind == "ping":

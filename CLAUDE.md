@@ -110,7 +110,10 @@ frontend/src/monitor/*  ──1 WebSocket──▶  routers/exam.py (ws_router) 
 
 Những bất biến đã mã hóa trong pipeline, đừng vô tình phá:
 - Cửa sổ gửi bù sau khi mất mạng (`t_index <= last_t_index`) **được lưu nhưng không làm đổi** risk hiện tại.
-- Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ.
+- Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ. Mỗi ảnh
+  có file `.json` cùng tên (lý do chụp, hộp mặt máy thí sinh gửi, hộp YOLO từ `YoloDetector.detect`) để trình xem bằng
+  chứng (`frontend/src/components/EvidencePlayer.tsx`) phát lại chuỗi khung có vẽ hộp — **không có video thật**,
+  đừng thêm quay video (trái nguyên tắc dữ liệu thô không rời máy). Ghi file `.json` hỏng không được làm hỏng lô ghi CSDL.
 - Dashboard chỉ nhận đẩy khi risk đổi ≥ 2 điểm hoặc sau 10 giây — đừng đổi thành đẩy mọi cửa sổ.
 - Hàng đợi khung có 2 mức ưu tiên: chùm sự kiện (`high`) luôn giữ, khung mẫu (`low`) bị bỏ khi quá tải.
 

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, apiBlob, fmtSec, fmtTime } from "../../api";
+import { api, fmtSec, fmtTime } from "../../api";
+import EvidencePlayer from "../../components/EvidencePlayer";
 import Icon from "../../components/Icon";
 import { StaffLayout } from "../../components/Layout";
 import RiskTimeline from "../../components/RiskTimeline";
@@ -60,19 +61,15 @@ function SendWarning({ attemptId, active, onSent }: { attemptId: number; active:
   );
 }
 
-function Evidence({ flagId, names }: { flagId: number; names: string[] }) {
-  const [urls, setUrls] = useState<string[]>([]);
+/** Nút mở trình xem bằng chứng: ảnh chỉ tải (và chỉ ghi nhật ký xem) khi giám thị chủ động bấm. */
+function Evidence({ flagId, count }: { flagId: number; count: number }) {
   const [show, setShow] = useState(false);
-  useEffect(() => {
-    if (!show) return;
-    let alive = true;
-    Promise.all(names.map((n) => apiBlob(`/api/proctor/flags/${flagId}/evidence/${encodeURIComponent(n)}`).then(URL.createObjectURL).catch(() => "")))
-      .then((u) => alive && setUrls(u.filter(Boolean)));
-    return () => { alive = false; };
-  }, [show, flagId, names]);
-  if (!names.length) return <span className="muted">Không giữ khung bằng chứng.</span>;
-  if (!show) return <button className="secondary sm" onClick={() => setShow(true)}><Icon name="eye" size={15} />Xem {names.length} khung (mặt đã làm mờ, có ghi nhật ký)</button>;
-  return <div className="evidence">{urls.map((u, i) => <a key={i} href={u} target="_blank" rel="noreferrer"><img src={u} alt={`Khung bằng chứng ${i + 1}`} /></a>)}</div>;
+  if (!count) return <span className="muted">Không giữ khung bằng chứng.</span>;
+  if (!show) {
+    return <button className="secondary sm" onClick={() => setShow(true)}>
+      <Icon name="play" size={14} />Xem lại bằng chứng ({count} khung, có vẽ hộp phát hiện)</button>;
+  }
+  return <EvidencePlayer flagId={flagId} />;
 }
 
 function WindowInspector({ attemptId, t, names }: { attemptId: number; t: number; names: string[] }) {
@@ -104,7 +101,7 @@ function Flags({ flags, onChange }: { flags: any[]; onChange: () => void }) {
             <Badge tone={f.status === "confirmed" ? "bad" : f.status === "dismissed" ? undefined : "warn"} dot>{STATUS_VI[f.status]}</Badge>
           </div>
           <ul>{f.reasons.map(([label, n]: [string, number]) => <li key={label}>{label} <span className="muted">×{n}</span></li>)}</ul>
-          <Evidence flagId={f.id} names={f.evidence} />
+          <Evidence flagId={f.id} count={f.evidence.length} />
           <div className="row" style={{ marginTop: 12 }}>
             <input placeholder="Ghi chú của giám thị" aria-label="Ghi chú của giám thị" value={notes[f.id] ?? f.note ?? ""}
               onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })} />

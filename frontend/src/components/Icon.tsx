@@ -39,6 +39,7 @@ const PATHS = {
   arrowRight: <path d="M5 12h14M12 5l7 7-7 7" />,
   loader: <path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.2 16.2l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.2 7.8l2.8-2.8" />,
   play: <path d="M6 4l14 8-14 8z" />,
+  pause: <path d="M7 4v16M17 4v16" />,
   star: <path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z" />,
 } satisfies Record<string, ReactNode>;
 

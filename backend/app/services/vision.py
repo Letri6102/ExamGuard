@@ -1,7 +1,8 @@
 """YOLO (ONNX, xuất bằng Ultralytics) trên khung hình ĐÃ LÀM MỜ MẶT gửi từ máy thí sinh.
 
-Chỉ trả về xác suất theo nhóm (điện thoại, sách, tai nghe, người thứ hai, màn hình phụ). Khung hình được xử lý
-xong là bỏ (trừ khi giữ làm bằng chứng cho cờ, xem pipeline). Mô hình huấn luyện ở notebooks/02_yolo_proctor.ipynb;
+`predict` trả xác suất theo nhóm (điện thoại, sách, tai nghe, người thứ hai, màn hình phụ) — thứ duy nhất pipeline
+chấm rủi ro dùng. `detect` trả thêm các hộp phát hiện (tọa độ chuẩn hóa theo ảnh gốc) để vẽ lên khung bằng chứng cho
+giám thị xem. Khung hình được xử lý xong là bỏ (trừ khi giữ làm bằng chứng cho cờ, xem pipeline). Mô hình huấn luyện ở notebooks/02_yolo_proctor.ipynb;
 mô hình COCO gốc (yolo11n.onnx) cũng dùng được cho điện thoại/sách/người/laptop.
 """
 from __future__ import annotations
@@ -14,6 +15,9 @@ import cv2
 import numpy as np
 
 log = logging.getLogger("examguard.vision")
+
+BOX_CONF = 0.25      # ngưỡng hộp được vẽ cho giám thị (cùng ngưỡng đếm người ở _summarize)
+MAX_BOXES = 12       # mỗi khung
 
 
 def nms(boxes: np.ndarray, scores: np.ndarray, iou: float = 0.5) -> list[int]:
@@ -65,29 +69,64 @@ class YoloDetector:
         canvas[top:top + nh, left:left + nw] = cv2.resize(img, (nw, nh))
         return canvas
 
-    def predict(self, jpegs: list[bytes]) -> list[dict[str, float] | None]:
-        imgs, ok = [], []
+    def _run(self, jpegs: list[bytes]) -> tuple[list[np.ndarray | None], list[tuple[int, int] | None]]:
+        """Giải mã + suy luận theo lô. Trả đầu ra thô của từng khung (None nếu ảnh hỏng) và kích thước gốc (h, w)."""
+        imgs, sizes = [], []
         for data in jpegs:
             img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-            ok.append(img is not None)
+            sizes.append(img.shape[:2] if img is not None else None)
             if img is not None:
                 imgs.append(self._letterbox(img))
         if not imgs:
-            return [None] * len(jpegs)
+            return [None] * len(jpegs), sizes
         x = np.stack(imgs)[..., ::-1].transpose(0, 3, 1, 2).astype(np.float32) / 255.0
         if self.dynamic_batch:
             out = self.sess.run(None, {self.input_name: x})[0]
         else:
             out = np.concatenate([self.sess.run(None, {self.input_name: x[i:i + 1]})[0] for i in range(len(x))])
-        results = [self._summarize(o) for o in out]  # o: [4 + nc, N]
-        it = iter(results)
-        return [next(it) if good else None for good in ok]
+        it = iter(out)
+        return [self._orient(next(it)) if sz else None for sz in sizes], sizes
 
-    def _summarize(self, o: np.ndarray) -> dict[str, float]:
+    def predict(self, jpegs: list[bytes]) -> list[dict[str, float] | None]:
+        outs, _ = self._run(jpegs)
+        return [self._summarize(o) if o is not None else None for o in outs]
+
+    def detect(self, jpegs: list[bytes]) -> list[tuple[dict[str, float] | None, list[dict]]]:
+        """Như `predict`, kèm danh sách hộp [{group, label, conf, box: [x1, y1, x2, y2] chuẩn hóa 0..1}] cho mỗi khung."""
+        outs, sizes = self._run(jpegs)
+        return [(self._summarize(o), self._boxes(o, sz)) if o is not None else (None, []) for o, sz in zip(outs, sizes)]
+
+    def _orient(self, o: np.ndarray) -> np.ndarray:
         o = np.asarray(o)
         rows = 4 + len(self.names) if self.names else None
         if (rows and o.shape[0] != rows and o.shape[1] == rows) or (not rows and o.shape[0] > o.shape[1]):
             o = o.T  # một số bản xuất ONNX để [N, 4+nc]
+        return o  # [4 + nc, N]
+
+    def _boxes(self, o: np.ndarray, size: tuple[int, int]) -> list[dict]:
+        """Hộp của các lớp thuộc nhóm theo dõi, sau NMS từng nhóm, quy từ ảnh letterbox về ảnh gốc."""
+        h, w = size
+        s = self.size / max(h, w)
+        top, left = (self.size - round(h * s)) // 2, (self.size - round(w * s)) // 2
+        boxes_xywh, cls = o[:4].T, o[4:]
+        out: list[dict] = []
+        for g, ids in self.group_ids.items():
+            sub = cls[ids]
+            sc, best = sub.max(axis=0), sub.argmax(axis=0)
+            m = sc > BOX_CONF
+            if not m.any():
+                continue
+            b = boxes_xywh[m]
+            xyxy = np.stack([b[:, 0] - b[:, 2] / 2, b[:, 1] - b[:, 3] / 2, b[:, 0] + b[:, 2] / 2, b[:, 1] + b[:, 3] / 2], 1)
+            for k in nms(xyxy, sc[m]):
+                x1, y1, x2, y2 = xyxy[k]
+                box = [float(v) for v in ((x1 - left) / s / w, (y1 - top) / s / h, (x2 - left) / s / w, (y2 - top) / s / h)]
+                out.append({"group": g, "label": self.names[ids[int(best[m][k])]], "conf": round(float(sc[m][k]), 3),
+                            "box": [round(min(1.0, max(0.0, v)), 4) for v in box]})
+        return sorted(out, key=lambda d: -d["conf"])[:MAX_BOXES]
+
+    def _summarize(self, o: np.ndarray) -> dict[str, float]:
+        o = self._orient(o)
         boxes_xywh, cls = o[:4].T, o[4:]
         res = {}
         for g, ids in self.group_ids.items():
