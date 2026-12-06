@@ -85,3 +85,18 @@ export const fmtSec = (s: number) => {
   const m = Math.floor((s % 3600) / 60);
   return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(s % 60).padStart(2, "0");
 };
+
+/** Thông điệp lỗi đọc được từ một ngoại lệ bất kỳ. */
+export function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Tải một file (CSV, ...) có kèm token rồi lưu xuống máy với tên cho trước. */
+export async function downloadFile(path: string, filename: string): Promise<void> {
+  const url = URL.createObjectURL(await apiBlob(path));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

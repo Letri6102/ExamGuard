@@ -215,6 +215,11 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
   giám sát), `proctor` (dashboard, chi tiết phiên, duyệt cờ = nhãn, thống kê C4/C5, xuất đặc trưng), `analysis`
   (thông đồng, truy vết lộ đề).
 - Mọi lần giám thị xem bằng chứng đều ghi `AuditLog`; dữ liệu xuất ra chỉ có mã giả danh.
+- Frontend: trang giám thị/quản trị bọc trong `components/Layout.tsx::StaffLayout` (thanh bên + tự kiểm tra đăng nhập,
+  `adminOnly` chặn ở giao diện); trang công khai/thí sinh dùng `CenterLayout`. Thao tác có trạng thái chạy/lỗi dùng
+  `useAction` trong `components/ui.tsx`; icon là SVG tự vẽ ở `components/Icon.tsx` (không thêm thư viện UI). Màu chỉ
+  dùng biến CSS ở `styles.css` (có bản tối); nút đỏ/xanh dùng `--danger`/`--success`, không dùng `--bad`/`--ok`
+  (hai biến này nhạt ở chế độ tối, chỉ dành cho chữ và nền nhãn).
 
 ## Nguyên tắc thiết kế không được vi phạm
 

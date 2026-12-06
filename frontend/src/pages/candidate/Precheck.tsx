@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, auth } from "../../api";
-import { Err } from "../../components/ui";
+import { api, auth, errorText } from "../../api";
+import Icon from "../../components/Icon";
+import { Alert, Card, Err } from "../../components/ui";
 import { getStream, getTracker } from "../../media";
 
 type Check = { key: string; label: string; state: "pending" | "ok" | "warn" | "bad"; note?: string };
@@ -39,8 +40,8 @@ export default function Precheck() {
     (async () => {
       try {
         await loadState();
-      } catch (e: any) {
-        setErr(e.message);
+      } catch (e) {
+        setErr(errorText(e));
         return;
       }
       const b = browserInfo();
@@ -81,8 +82,8 @@ export default function Precheck() {
           };
           tick();
         }
-      } catch (e: any) {
-        set({ key: "cam", label: "Camera / micro", state: "bad", note: "Chưa cấp quyền camera/micro: " + (e.message || e) });
+      } catch (e) {
+        set({ key: "cam", label: "Camera / micro", state: "bad", note: "Chưa cấp quyền camera/micro: " + errorText(e) });
         return;
       }
       set({ key: "face", label: "Nhận diện khuôn mặt trên máy", state: "pending", note: "Đang tải mô hình…" });
@@ -99,8 +100,8 @@ export default function Precheck() {
           extended_screen: typeof scr.isExtended === "boolean" ? scr.isExtended : null,
         } });
         set({ key: "tier", label: "Hạng máy", state: "ok", note: { low: "Máy yếu: giám sát chạy ở chế độ nhẹ", mid: "Trung bình", high: "Mạnh" }[d.tier as string] });
-      } catch (e: any) {
-        set({ key: "face", label: "Nhận diện khuôn mặt trên máy", state: "bad", note: "Không tải được mô hình: " + (e.message || e) });
+      } catch (e) {
+        set({ key: "face", label: "Nhận diện khuôn mặt trên máy", state: "bad", note: "Không tải được mô hình: " + errorText(e) });
       }
     })();
     return () => { cancelAnimationFrame(raf); audioCtx?.close(); };
@@ -114,69 +115,93 @@ export default function Precheck() {
   const verified = st?.attempt.status === "verified";
 
   const goFaceReg = () => { window.location.href = fr.checkin_url; };
-  const skip = async () => { try { await api("candidate", "/api/exam/facereg/skip", { method: "POST" }); await loadState(); } catch (e: any) { setErr(e.message); } };
-  const refresh = async () => { try { await api("candidate", "/api/exam/facereg/refresh", { method: "POST" }); await loadState(); } catch (e: any) { setErr(e.message); } };
+  const skip = async () => { try { await api("candidate", "/api/exam/facereg/skip", { method: "POST" }); await loadState(); } catch (e) { setErr(errorText(e)); } };
+  const refresh = async () => { try { await api("candidate", "/api/exam/facereg/refresh", { method: "POST" }); await loadState(); } catch (e) { setErr(errorText(e)); } };
   const start = async () => {
     setBusy(true);
     try {
       await api("candidate", "/api/exam/start", { method: "POST" });
       nav("/exam/take");
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e) {
+      setErr(errorText(e));
     } finally {
       setBusy(false);
     }
   };
 
+  const devicesOk = !blocking;
+  const STATE_ICON = { ok: "check", warn: "alert", bad: "x", pending: "loader" } as const;
+  const steps: [string, boolean, boolean][] = [
+    ["Kiểm tra thiết bị", devicesOk, !devicesOk],
+    ["Xác thực khuôn mặt", verified, devicesOk && !verified],
+    ["Bắt đầu làm bài", false, devicesOk && verified],
+  ];
+
   return (
-    <main>
-      <div className="grid2">
-        <div className="card">
-          <h2>{st ? `${st.exam.title} (${st.exam.code})` : "Kiểm tra trước giờ thi"}</h2>
-          {st && <p className="muted">Thí sinh: <b>{st.candidate.full_name}</b> · SBD {st.candidate.code} · {st.exam.total_questions} câu · {st.exam.duration_minutes} phút</p>}
-          <video ref={video} className="cam-preview" muted playsInline />
-          <label>Mức âm thanh micro</label>
-          <meter min={0} max={0.2} value={level} style={{ width: "100%" }} />
-        </div>
-        <div className="card">
-          <h2>Kiểm tra thiết bị</h2>
-          <ul className="checklist">
-            {sorted.map((c) => (
-              <li key={c.key}>
-                <span className={`badge ${c.state === "ok" ? "ok" : c.state === "bad" ? "bad" : "warn"}`}>
-                  {c.state === "ok" ? "Đạt" : c.state === "bad" ? "Lỗi" : c.state === "pending" ? "…" : "Lưu ý"}
-                </span>
-                <div><b>{c.label}</b><div className="muted">{c.note}</div></div>
-              </li>
+    <div className="center-shell" style={{ justifyContent: "flex-start" }}>
+      <div className="precheck" style={{ width: "100%" }}>
+        <div className="precheck-head">
+          <div>
+            <h1>{st ? st.exam.title : "Kiểm tra trước giờ thi"}</h1>
+            {st && <p className="muted" style={{ margin: "4px 0 0" }}>
+              <b style={{ color: "var(--ink)" }}>{st.candidate.full_name}</b> · SBD {st.candidate.code} · Mã kỳ thi {st.exam.code} ·
+              {" "}{st.exam.total_questions} câu · {st.exam.duration_minutes} phút</p>}
+          </div>
+          <div className="steps">
+            {steps.map(([label, done, active], i) => (
+              <span key={label} className={`step ${done ? "done" : ""} ${active ? "active" : ""}`}>
+                <i>{done ? <Icon name="check" size={12} /> : i + 1}</i>{label}</span>
             ))}
-          </ul>
+          </div>
         </div>
-      </div>
-      <div className="card">
-        <h2>Xác thực khuôn mặt</h2>
-        {!st ? null : verified ? (
-          <div className="alert ok">Đã xác thực {st.attempt.facereg_status === "SKIPPED" ? "(kỳ thi không yêu cầu xác thực khuôn mặt)" : "khuôn mặt với ảnh đăng ký"}.</div>
-        ) : st.attempt.facereg_status === "REVIEW" ? (
-          <><div className="alert warn">Kết quả cần giám thị duyệt. Vui lòng chờ rồi bấm kiểm tra lại.</div><button onClick={refresh}>Kiểm tra lại</button></>
-        ) : st.attempt.facereg_status === "REJECT" ? (
-          <div className="alert bad">Xác thực không thành công. Hãy liên hệ giám thị.</div>
-        ) : fr.required && fr.enabled ? (
-          <><p>Bạn sẽ được chuyển sang trang FaceReg để so khớp khuôn mặt với ảnh 4x6 (làm theo hướng dẫn quay đầu), rồi tự động quay lại đây.</p>
-            <button onClick={goFaceReg} disabled={blocking}>Xác thực khuôn mặt</button></>
-        ) : fr.required ? (
-          <div className="alert bad">Kỳ thi yêu cầu xác thực khuôn mặt nhưng máy chủ chưa cấu hình FaceReg. Liên hệ giám thị.</div>
-        ) : (
-          <><p className="muted">Kỳ thi này không bắt buộc xác thực khuôn mặt.</p><button className="secondary" onClick={skip} disabled={blocking}>Tiếp tục không xác thực</button></>
-        )}
         <Err msg={err} />
-        <h3>Khi làm bài</h3>
-        <ul className="muted">
-          <li>Bài thi ở chế độ toàn màn hình, hiển thị từng câu. Không dán nội dung, không sao chép đề.</li>
-          <li>Rời tab, thoát toàn màn hình, có người khác, có tiếng nói… đều được <b>ghi nhận</b> để giám thị xem xét (không tự khóa bài).</li>
-          <li>Mất mạng: cứ tiếp tục làm, bài làm được lưu trên máy và tự gửi lại khi có mạng.</li>
-        </ul>
-        <button onClick={start} disabled={!verified || busy || blocking}>Bắt đầu làm bài</button>
+        <div className="grid2">
+          <Card title="Camera và micro" subtitle="Ngồi một mình, đủ sáng, nhìn thẳng vào camera.">
+            <div className="cam-wrap"><video ref={video} className="cam-preview" muted playsInline /></div>
+            <label>Mức âm thanh micro</label>
+            <div className="level" role="meter" aria-label="Mức âm thanh micro" aria-valuemin={0} aria-valuemax={100}
+              aria-valuenow={Math.round(Math.min(1, level / 0.2) * 100)}>
+              <span style={{ width: `${Math.min(1, level / 0.2) * 100}%` }} /></div>
+          </Card>
+          <Card title="Kiểm tra thiết bị" subtitle={devicesOk ? "Thiết bị sẵn sàng." : "Đang kiểm tra hoặc có mục cần xử lý."}>
+            <ul className="checklist">
+              {sorted.map((c) => (
+                <li key={c.key}>
+                  <span className={`check-dot ${c.state}`}><Icon name={STATE_ICON[c.state]} size={14} /></span>
+                  <div><b>{c.label}</b><div className="muted">{c.note}</div></div>
+                </li>
+              ))}
+            </ul>
+          </Card>
+        </div>
+        <Card title="Xác thực khuôn mặt">
+          {!st ? null : verified ? (
+            <Alert tone="ok">Đã xác thực {st.attempt.facereg_status === "SKIPPED" ? "(kỳ thi không yêu cầu xác thực khuôn mặt)" : "khuôn mặt với ảnh đăng ký"}.</Alert>
+          ) : st.attempt.facereg_status === "REVIEW" ? (
+            <><Alert tone="warn">Kết quả cần giám thị duyệt. Vui lòng chờ rồi bấm kiểm tra lại.</Alert><button onClick={refresh}>Kiểm tra lại</button></>
+          ) : st.attempt.facereg_status === "REJECT" ? (
+            <Alert tone="bad">Xác thực không thành công. Hãy liên hệ giám thị.</Alert>
+          ) : fr.required && fr.enabled ? (
+            <><p>Bạn sẽ được chuyển sang trang FaceReg để so khớp khuôn mặt với ảnh 4x6 (làm theo hướng dẫn quay đầu), rồi tự động quay lại đây.</p>
+              <button onClick={goFaceReg} disabled={blocking}><Icon name="camera" size={16} />Xác thực khuôn mặt</button></>
+          ) : fr.required ? (
+            <Alert tone="bad">Kỳ thi yêu cầu xác thực khuôn mặt nhưng máy chủ chưa cấu hình FaceReg. Liên hệ giám thị.</Alert>
+          ) : (
+            <><p className="muted">Kỳ thi này không bắt buộc xác thực khuôn mặt.</p>
+              <button className="secondary" onClick={skip} disabled={blocking}>Tiếp tục không xác thực</button></>
+          )}
+        </Card>
+        <Card title="Khi làm bài">
+          <ul className="rules">
+            <li>Bài thi ở chế độ toàn màn hình, hiển thị từng câu. Không dán nội dung, không sao chép đề.</li>
+            <li>Rời tab, thoát toàn màn hình, có người khác, có tiếng nói… đều được <b>ghi nhận</b> để giám thị xem xét (không tự khóa bài).</li>
+            <li>Mất mạng: cứ tiếp tục làm, bài làm được lưu trên máy và tự gửi lại khi có mạng.</li>
+          </ul>
+          <div style={{ marginTop: 16 }}>
+            <button onClick={start} disabled={!verified || busy || blocking}><Icon name="play" size={15} />{busy ? "Đang bắt đầu…" : "Bắt đầu làm bài"}</button>
+          </div>
+        </Card>
       </div>
-    </main>
+    </div>
   );
 }

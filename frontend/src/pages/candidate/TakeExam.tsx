@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, auth, fmtSec } from "../../api";
-import { Err } from "../../components/ui";
+import { api, auth, errorText, fmtSec } from "../../api";
+import Icon from "../../components/Icon";
+import { Alert, Badge, Err } from "../../components/ui";
 import { getStream, getTracker, releaseMedia } from "../../media";
 import { timeVsExpected } from "../../monitor/features";
 import WarningCenter, { type ShownWarning } from "../../components/WarningCenter";
@@ -59,7 +60,7 @@ export default function TakeExam() {
       offset.current = s.attempt.server_time * 1000 - Date.now();
       setSt(s);
       setAnswered(new Set(s.progress.answered_positions as number[]));
-    }).catch((e) => setErr(e.message));
+    }).catch((e) => setErr(errorText(e)));
     return () => { monitor.current?.stop(); };
   }, [nav]);
 
@@ -93,8 +94,8 @@ export default function TakeExam() {
       tracker.current.qStartWall = Date.now();
       tracker.current.expected = d.expected_seconds;
       try { sessionStorage.setItem("eg_pos", String(pos)); } catch { /* bỏ qua */ }
-    } catch (e: any) {
-      setErr(e.message);
+    } catch (e) {
+      setErr(errorText(e));
     }
   }, []);
 
@@ -137,8 +138,8 @@ export default function TakeExam() {
       let pos = 0;
       try { pos = Number(sessionStorage.getItem("eg_pos") || 0); } catch { /* bỏ qua */ }
       loadQuestion(Math.min(pos, st.exam.total_questions - 1));
-    } catch (e: any) {
-      setErr("Không bật được camera/micro hoặc bộ giám sát: " + (e.message || e));
+    } catch (e) {
+      setErr("Không bật được camera/micro hoặc bộ giám sát: " + errorText(e));
     } finally {
       setBooting(false);
     }
@@ -162,9 +163,9 @@ export default function TakeExam() {
       releaseMedia();
       try { sessionStorage.removeItem("eg_pos"); } catch { /* bỏ qua */ }
       nav("/exam/done", { replace: true });
-    } catch (e: any) {
+    } catch (e) {
       submitting.current = false;
-      setErr("Chưa nộp được bài: " + e.message + ". Kiểm tra mạng rồi thử lại.");
+      setErr("Chưa nộp được bài: " + errorText(e) + ". Kiểm tra mạng rồi thử lại.");
     }
   }, [nav]);
 
@@ -178,37 +179,48 @@ export default function TakeExam() {
   const total = st?.exam.total_questions || 0;
   const answeredCount = answered.size;
 
-  if (!st) return <main><Err msg={err} /></main>;
+  if (!st) return <div className="center-shell"><Err msg={err} /></div>;
+  const lowTime = started && remaining < 300;
+  const canNavigate = st.exam.allow_back;
   return (
     <div className="exam-shell">
       <div className="exam-bar">
-        <b>{st.exam.title}</b>
-        <span className="muted">SBD {st.candidate.code}</span>
-        <span className="muted">Đã làm {answeredCount}/{total}</span>
-        <span className="timer" aria-live="off">{fmtSec(remaining)}</span>
+        <div className="title"><b>{st.exam.title}</b><span className="muted">SBD {st.candidate.code} · {st.candidate.full_name}</span></div>
+        <div className="exam-progress">
+          <div className="muted">Đã làm {answeredCount}/{total} câu</div>
+          <div className="level"><span style={{ width: `${total ? (answeredCount / total) * 100 : 0}%` }} /></div>
+        </div>
+        <span className={`timer ${lowTime ? "low" : ""}`} aria-live="off"><Icon name="clock" size={17} />{fmtSec(remaining)}</span>
         <button className="danger" onClick={() => setConfirmSubmit(true)} disabled={!started}>Nộp bài</button>
       </div>
       {mon && (
-        <div className="status-strip" style={{ padding: "4px 20px" }}>
-          <span className={mon.net === "online" ? "" : "badge warn"}>{NET_VI[mon.net]}</span>
-          <span>Khuôn mặt: {mon.faces}</span>
-          <span>Âm thanh: {mon.audio === "silero" ? "Silero VAD" : mon.audio === "energy" ? "đo năng lượng" : "tắt"}</span>
-          {mon.lastIdentity && <span>Xác thực lại: {mon.lastIdentity}</span>}
-          {mon.degraded && <span className="badge warn">Máy chậm: đã giảm tần suất giám sát</span>}
+        <div className="status-strip">
+          {mon.net === "online"
+            ? <span><Icon name="wifi" size={13} />{NET_VI[mon.net]}</span>
+            : <Badge tone="warn"><Icon name="wifi" size={13} />{NET_VI[mon.net]}</Badge>}
+          <span><Icon name="user" size={13} />Khuôn mặt: {mon.faces}</span>
+          <span><Icon name="mic" size={13} />Âm thanh: {mon.audio === "silero" ? "Silero VAD" : mon.audio === "energy" ? "đo năng lượng" : "tắt"}</span>
+          {mon.lastIdentity && <span><Icon name="shieldCheck" size={13} />Xác thực lại: {mon.lastIdentity}</span>}
+          {mon.degraded && <Badge tone="warn">Máy chậm: đã giảm tần suất giám sát</Badge>}
         </div>
       )}
       {started && mon && !mon.fullscreen && (
-        <div className="alert warn" style={{ margin: "8px 20px" }}>
-          Bạn đã thoát chế độ toàn màn hình (đã được ghi nhận). <button onClick={() => monitor.current?.requestFullscreen()}>Quay lại toàn màn hình</button>
+        <div style={{ padding: "0 20px" }}>
+          <Alert tone="warn">Bạn đã thoát chế độ toàn màn hình (đã được ghi nhận).{" "}
+            <button className="sm" onClick={() => monitor.current?.requestFullscreen()}>Quay lại toàn màn hình</button></Alert>
         </div>
       )}
-      <div className="exam-body">
+      <div className={`exam-body ${canNavigate ? "" : "single"}`}>
         <Err msg={err} />
-        <video ref={video} muted playsInline style={{ position: "fixed", right: 12, bottom: 12, width: 120, borderRadius: 8, transform: "scaleX(-1)", opacity: 0.85, zIndex: 20 }} />
+        <video ref={video} className="self-view" muted playsInline />
         {q && (
           <div className="question" ref={qArea}>
             <div className="watermark" style={{ backgroundImage: watermarkUrl(st.attempt.watermark), backgroundPosition: wmPos }} />
-            <div className="muted">Câu {q.position + 1}/{q.total}{q.per_question_seconds && qRemaining !== null ? ` · còn ${fmtSec(qRemaining)} cho câu này` : ""}</div>
+            <div className="q-meta">
+              <Badge tone="info">Câu {q.position + 1}/{q.total}</Badge>
+              {q.per_question_seconds && qRemaining !== null && <Badge tone="warn"><Icon name="clock" size={12} />còn {fmtSec(qRemaining)} cho câu này</Badge>}
+              {q.type === "multi" && <span className="muted">Chọn một hoặc nhiều đáp án</span>}
+            </div>
             <div className="stem">{q.stem}</div>
             {(q.type === "single" || q.type === "multi") && q.options.map((o, i) => {
               const sel = q.type === "single" ? value === i : (value || []).includes(i);
@@ -216,53 +228,61 @@ export default function TakeExam() {
               return (
                 <div key={i} className={"opt" + (sel ? " sel" : "")} onClick={toggle} role={q.type === "single" ? "radio" : "checkbox"} aria-checked={sel} tabIndex={0}
                   onKeyDown={(e) => { if (e.key === " " || e.key === "Enter") { e.preventDefault(); toggle(); } }}>
-                  <b>{String.fromCharCode(65 + i)}.</b><span>{o}</span>
+                  <span className="key">{String.fromCharCode(65 + i)}</span><span>{o}</span>
                 </div>
               );
             })}
             {q.type === "numeric" && (
               <input type="number" inputMode="decimal" value={value ?? ""} onChange={(e) => setValue(e.target.value)}
-                onBlur={(e) => save(e.target.value === "" ? null : Number(e.target.value))} placeholder="Nhập số" />
+                onBlur={(e) => save(e.target.value === "" ? null : Number(e.target.value))} placeholder="Nhập số" aria-label="Câu trả lời" />
             )}
             {q.type === "essay" && (
               <textarea rows={10} value={value ?? ""} spellCheck={false} onChange={(e) => setValue(e.target.value)}
-                onBlur={(e) => save(e.target.value)} placeholder="Nhập câu trả lời (tự động lưu khi rời ô)" />
+                onBlur={(e) => save(e.target.value)} placeholder="Nhập câu trả lời (tự động lưu khi rời ô)" aria-label="Câu trả lời" />
             )}
-            <div className="row" style={{ marginTop: 16 }}>
-              <button className="secondary shrink" disabled={q.position === 0 || !st.exam.allow_back} onClick={() => loadQuestion(q.position - 1)}>← Câu trước</button>
-              <span />
-              <button className="shrink" disabled={q.position + 1 >= q.total} onClick={async () => {
+            <div className="q-actions">
+              <button className="secondary" disabled={q.position === 0 || !canNavigate} onClick={() => loadQuestion(q.position - 1)}>
+                <Icon name="arrowLeft" size={16} />Câu trước</button>
+              <button disabled={q.position + 1 >= q.total} onClick={async () => {
                 if (q.type === "essay" || q.type === "numeric") await save(value);
                 loadQuestion(q.position + 1);
-              }}>Câu sau →</button>
+              }}>Câu sau<Icon name="arrowRight" size={16} /></button>
             </div>
-            {st.exam.allow_back && (
-              <div className="qnav">
-                {Array.from({ length: q.total }, (_, i) => (
-                  <button key={i} className={(answered.has(i) ? "done " : "") + (i === q.position ? "cur" : "")} onClick={() => loadQuestion(i)}>{i + 1}</button>
-                ))}
-              </div>
-            )}
           </div>
+        )}
+        {q && canNavigate && (
+          <aside className="qnav-card" aria-label="Danh sách câu hỏi">
+            <div className="section-title">Danh sách câu</div>
+            <div className="qnav">
+              {Array.from({ length: q.total }, (_, i) => (
+                <button key={i} className={(answered.has(i) ? "done " : "") + (i === q.position ? "cur" : "")} onClick={() => loadQuestion(i)}
+                  aria-label={`Câu ${i + 1}${answered.has(i) ? ", đã trả lời" : ""}`} aria-current={i === q.position ? "step" : undefined}>{i + 1}</button>
+              ))}
+            </div>
+            <div className="qnav-legend"><span><i className="done" />Đã làm</span><span><i />Chưa làm</span></div>
+          </aside>
         )}
       </div>
       {!started && (
         <div className="overlay">
           <div className="card">
             <h2>Sẵn sàng làm bài</h2>
-            <p>Khi bấm bắt đầu, trang sẽ chuyển sang toàn màn hình và bật giám sát trên máy. Còn {fmtSec(remaining)}.</p>
+            <p>Khi bấm bắt đầu, trang sẽ chuyển sang toàn màn hình và bật giám sát trên máy.</p>
+            <p className="muted">Thời gian còn lại: <b className="num">{fmtSec(remaining)}</b></p>
             <Err msg={err} />
-            <button onClick={begin} disabled={booting}>{booting ? "Đang khởi động camera và bộ giám sát…" : "Bắt đầu"}</button>
+            <button className="block" onClick={begin} disabled={booting}>
+              {booting ? "Đang khởi động camera và bộ giám sát…" : <><Icon name="play" size={15} />Bắt đầu</>}</button>
           </div>
         </div>
       )}
       {started && <WarningCenter toasts={toasts} modal={modals[0] || null} onDismissToast={dismissToast} onAck={ackWarning} />}
       {confirmSubmit && (
-        <div className="overlay">
+        <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="submit-title">
           <div className="card">
-            <h2>Nộp bài?</h2>
-            <p>Bạn đã trả lời {answeredCount}/{total} câu. Sau khi nộp không thể sửa.</p>
-            <div className="row">
+            <h2 id="submit-title">Nộp bài?</h2>
+            <p>Bạn đã trả lời <b>{answeredCount}/{total}</b> câu. Sau khi nộp không thể sửa.</p>
+            {answeredCount < total && <Alert tone="warn">Còn {total - answeredCount} câu chưa trả lời.</Alert>}
+            <div className="cluster" style={{ justifyContent: "flex-end", marginTop: 16 }}>
               <button className="secondary" onClick={() => setConfirmSubmit(false)}>Làm tiếp</button>
               <button className="danger" onClick={submit}>Nộp bài</button>
             </div>

@@ -1,4 +1,6 @@
 import { Link, Navigate, Route, Routes } from "react-router-dom";
+import Icon from "./components/Icon";
+import { Brand } from "./components/Layout";
 import AdminPage from "./pages/admin/AdminPage";
 import CandidateLogin from "./pages/candidate/CandidateLogin";
 import Done from "./pages/candidate/Done";
@@ -16,16 +18,28 @@ import StaffLogin from "./pages/StaffLogin";
 
 function Home() {
   return (
-    <main>
-      <div className="card">
-        <h2>ExamGuard · Hệ thống thi trực tuyến</h2>
-        <p>Hệ thống chỉ <b>hỗ trợ</b> giám thị phát hiện bất thường; giám thị luôn là người kết luận cuối cùng.</p>
-        <div className="row">
-          <Link to="/exam/login" className="shrink"><button>Thí sinh vào thi</button></Link>
-          <Link to="/staff/login" className="shrink"><button className="secondary">Giám thị / Quản trị</button></Link>
-        </div>
+    <div className="center-shell">
+      <Brand />
+      <div className="hero">
+        <h1>Thi trực tuyến, giám sát minh bạch</h1>
+        <p>Hệ thống chỉ <b>hỗ trợ</b> giám thị phát hiện bất thường — giám thị luôn là người kết luận cuối cùng.
+          Video và âm thanh không rời máy thí sinh.</p>
       </div>
-    </main>
+      <div className="role-cards">
+        <Link to="/exam/login" className="role-card">
+          <span className="stat-icon"><Icon name="user" /></span>
+          <b>Thí sinh vào thi</b>
+          <span>Đăng nhập bằng mã kỳ thi, số báo danh và mã dự thi trên giấy báo.</span>
+          <span className="go">Vào phòng thi <Icon name="arrowRight" size={15} /></span>
+        </Link>
+        <Link to="/staff/login" className="role-card">
+          <span className="stat-icon"><Icon name="shield" /></span>
+          <b>Giám thị / Quản trị</b>
+          <span>Theo dõi phiên thi trực tiếp, rà soát cờ, quản lý kỳ thi và tính năng AI.</span>
+          <span className="go">Đăng nhập <Icon name="arrowRight" size={15} /></span>
+        </Link>
+      </div>
+    </div>
   );
 }
 
