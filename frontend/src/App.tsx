@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes } from "react-router-dom";
 import { api } from "./api";
+import Icon from "./components/Icon";
+import { Brand } from "./components/Layout";
 import AdminPage from "./pages/admin/AdminPage";
 import CandidateLogin from "./pages/candidate/CandidateLogin";
 import Done from "./pages/candidate/Done";
@@ -27,28 +29,40 @@ function Home() {
       .catch(() => setDev(false));
   }, []);
   return (
-    <main>
-      <div className="card">
-        <h2>ExamGuard · Hệ thống thi trực tuyến</h2>
-        <p>Hệ thống chỉ <b>hỗ trợ</b> giám thị phát hiện bất thường; giám thị luôn là người kết luận cuối cùng.</p>
-        <div className="row">
-          <Link to="/exam/login" className="shrink"><button>Thí sinh vào thi</button></Link>
-          <Link to="/staff/login" className="shrink"><button className="secondary">Giám thị / Quản trị</button></Link>
-        </div>
+    <div className="center-shell">
+      <Brand />
+      <div className="hero">
+        <h1>Thi trực tuyến, giám sát minh bạch</h1>
+        <p>Hệ thống chỉ <b>hỗ trợ</b> giám thị phát hiện bất thường — giám thị luôn là người kết luận cuối cùng.
+          Âm thanh không bao giờ rời máy thí sinh; video chỉ được gửi quanh lúc có dấu hiệu bất thường.</p>
+      </div>
+      <div className="role-cards">
+        <Link to="/exam/login" className="role-card">
+          <span className="stat-icon"><Icon name="user" /></span>
+          <b>Thí sinh vào thi</b>
+          <span>Đăng nhập bằng mã kỳ thi, số báo danh và mã dự thi trên giấy báo.</span>
+          <span className="go">Vào phòng thi <Icon name="arrowRight" size={15} /></span>
+        </Link>
+        <Link to="/staff/login" className="role-card">
+          <span className="stat-icon"><Icon name="shield" /></span>
+          <b>Giám thị / Quản trị</b>
+          <span>Theo dõi phiên thi trực tiếp, rà soát cờ, quản lý kỳ thi và tính năng AI.</span>
+          <span className="go">Đăng nhập <Icon name="arrowRight" size={15} /></span>
+        </Link>
       </div>
       {dev && (
-        <div className="card">
-          <h3>Vào nhanh — bỏ qua đăng nhập</h3>
+        <div className="card" style={{ width: "100%", maxWidth: 720, marginTop: 18 }}>
+          <h2>Vào nhanh — bỏ qua đăng nhập</h2>
           <p className="muted">Đang bật mặc định cho tiện thử. Chạy server với <code>DEV_QUICK_LOGIN=0</code> là các
             lối tắt này biến mất và server trả 404.</p>
-          <div className="row">
-            <Link to="/exam/quick" className="shrink"><button className="secondary">Thí sinh SV001</button></Link>
-            <Link to="/staff/quick?role=proctor" className="shrink"><button className="secondary">Giám thị</button></Link>
-            <Link to="/staff/quick?role=admin" className="shrink"><button className="secondary">Quản trị</button></Link>
+          <div className="cluster">
+            <Link to="/exam/quick"><button className="secondary">Thí sinh SV001</button></Link>
+            <Link to="/staff/quick?role=proctor"><button className="secondary">Giám thị</button></Link>
+            <Link to="/staff/quick?role=admin"><button className="secondary">Quản trị</button></Link>
           </div>
         </div>
       )}
-    </main>
+    </div>
   );
 }
 

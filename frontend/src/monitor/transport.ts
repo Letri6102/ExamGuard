@@ -124,9 +124,10 @@ export class Transport {
   }
 
   /** Khung mờ mặt. hi = thuộc đoạn bằng chứng (giữ lại khi mất mạng ngắn), lo = mẫu định kỳ (bỏ khi mất mạng).
-   * `cid` gom các khung của cùng một đoạn ±10 giây để server lưu và giám thị xem theo đúng thứ tự thời gian. */
-  sendFrame(jpegB64: string, t: number, hi: boolean, why: string, cid = ""): void {
-    const msg = { type: "frame", jpeg: jpegB64, t, hi, why, cid };
+   * `cid` gom các khung của cùng một đoạn ±10 giây để server lưu và giám thị xem theo đúng thứ tự thời gian;
+   * `faces` là hộp mặt đã chuẩn hóa (chỉ tọa độ) để vẽ lên khung bằng chứng. */
+  sendFrame(jpegB64: string, t: number, hi: boolean, why: string, cid = "", faces: number[][] = []): void {
+    const msg = { type: "frame", jpeg: jpegB64, t, hi, why, cid, faces };
     if (this.ws?.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 2_000_000) {
       this.ws.send(JSON.stringify(msg));
       this.framesSent++;

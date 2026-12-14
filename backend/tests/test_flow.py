@@ -119,7 +119,8 @@ def test_full_flow(client):
     with c.websocket_connect(f"/ws/exam?token={ctoken}") as ws:
         ws.send_json({"type": "windows", "windows": [window(i) for i in range(3)]})
         assert ws.receive_json()["t"] == 2
-        ws.send_json({"type": "frame", "hi": True, "t": 6.0, "jpeg": base64.b64encode(jpeg_bytes()).decode(), "id": 1})
+        ws.send_json({"type": "frame", "hi": True, "t": 6.0, "jpeg": base64.b64encode(jpeg_bytes()).decode(), "id": 1,
+                      "why": "multi_face", "faces": [[0.1, 0.2, 0.3, 0.4], [2, "x"], [-1, 0.5, 0.5, 0.5]]})
         assert ws.receive_json()["ok"]
         ws.send_json({"type": "windows", "windows": [window(3, hidden_sec=2, tab_switches=1, chars_after_return=45,
                                                              paste_attempts=1)]})
@@ -152,6 +153,11 @@ def test_full_flow(client):
     ev = c.get(f"/api/proctor/flags/{flag['id']}/evidence/{flag['evidence'][0]}", headers=H)
     assert ev.status_code == 200 and ev.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/proctor/flags/{flag['id']}/evidence/..%2F..%2Fx.jpg", headers=H).status_code == 404
+    # thông tin vẽ kèm khung: lý do chụp, hộp mặt đã lọc (hộp hỏng bị bỏ, số kẹp về [0, 1]), hộp YOLO (chưa có mô hình)
+    meta = c.get(f"/api/proctor/flags/{flag['id']}/evidence-meta", headers=H).json()
+    assert [m["name"] for m in meta] == flag["evidence"]
+    assert meta[0]["t"] == 6.0 and meta[0]["why"] == "multi_face" and meta[0]["detections"] == []
+    assert meta[0]["faces"] == [[0.1, 0.2, 0.3, 0.4], [0.0, 0.5, 0.5, 0.5]]
     # --- video đoạn vi phạm: MÁY THÍ SINH ghi rồi tải lên; server chỉ nhận, lưu, phục vụ lại
     up = c.post("/api/exam/clip", files={"file": ("clip.webm", b"\x1a\x45\xdf\xa3fake-webm", "video/webm")},
                 data={"t": "12.5", "why": "PHONE", "cid": "w6-1", "part": "0"}, headers=CH)
@@ -209,6 +215,7 @@ def test_full_flow(client):
     gone = c.post("/api/admin/maintenance/purge-evidence", json={"days": 0, "dry_run": False}, headers=H).json()
     assert gone["deleted"] == dry["files"] and gone["clips"] >= 1
     assert c.get("/api/admin/maintenance/evidence-usage", headers=H).json()["total_files"] == 0
+    assert not list(c.app.state.settings.evidence_dir.rglob("*.json")), "thông tin hộp phải bị xóa cùng khung"
     assert any(a["action"] == "purge_evidence" for a in c.get("/api/admin/audit", headers=H).json())
 
     csv_text = c.get(f"/api/proctor/exams/{exam_id}/export.csv", headers=H).text
@@ -269,6 +276,20 @@ def _start_candidate(c, H, code="SV1"):
     c.post("/api/exam/facereg/skip", headers=CH)
     c.post("/api/exam/start", headers=CH)
     return exam_id, CH, tok
+
+
+def test_clip_refused_when_objects_off(client):
+    """Kỳ thi tắt hình ảnh bằng chứng thì video không mờ mặt cũng phải bị từ chối ở server."""
+    c = client
+    H = admin_headers(c)
+    exam_id, CH, _ = _start_candidate(c, H)
+
+    def send():
+        return c.post("/api/exam/clip", files={"file": ("clip.webm", b"webm", "video/webm")},
+                      data={"t": "5", "why": "no_face", "cid": "w1-1", "part": "0"}, headers=CH).status_code
+    assert send() == 200
+    c.put(f"/api/admin/exams/{exam_id}/ai-features", json={"objects": False}, headers=H)
+    assert send() == 404
 
 
 def _recv_until(ws, pred, limit=10):
@@ -340,3 +361,53 @@ def test_warnings_can_be_disabled(client):
         ws.send_json({"type": "ping"})
         m = ws.receive_json()
         assert m["type"] == "pong"  # không có tin "warning" nào chen vào
+
+
+def test_ai_features_per_exam(client):
+    """Quản trị bật/tắt tính năng AI theo kỳ thi: lưu, trả về máy thí sinh, server áp dụng ngay cho phiên đang chạy."""
+    c = client
+    H = admin_headers(c)
+    cat = c.get("/api/admin/ai-features", headers=H).json()
+    keys = {f["key"] for f in cat}
+    assert {"face", "audio", "browser", "keystroke", "objects", "reverify", "fusion", "warnings"} <= keys
+    assert all(f["label"] and f["description"] for f in cat)
+
+    exam_id, CH, tok = _start_candidate(c, H)
+    ex = next(e for e in c.get("/api/admin/exams", headers=H).json() if e["id"] == exam_id)
+    assert all(ex["ai_features"][k] for k in keys)  # kỳ thi không đặt gì -> mặc định bật hết
+
+    # kỳ thi tạo kèm cấu hình; khóa lạ bị bỏ
+    r = c.post("/api/admin/exams", json={"code": "T2", "title": "Thi 2", "ai_features": {"audio": False, "hack": True}},
+               headers=H).json()
+    assert r["ai_features"]["audio"] is False and r["ai_features"]["face"] is True and "hack" not in r["ai_features"]
+
+    # chỉ toàn khóa lạ -> 422
+    assert c.put(f"/api/admin/exams/{exam_id}/ai-features", json={"bogus": True}, headers=H).status_code == 422
+
+    pipe = c.app.state.pipeline
+    attempt_id = c.get(f"/api/proctor/exams/{exam_id}/attempts", headers=H).json()[0]["id"]
+    with c.websocket_connect(f"/ws/exam?token={tok}") as ws:
+        ws.send_json({"type": "windows", "windows": [window(0)]})
+        _recv_until(ws, lambda m: m["type"] == "ack")
+        state = wait_for(lambda: pipe.states.get(attempt_id))
+
+        r = c.put(f"/api/admin/exams/{exam_id}/ai-features",
+                  json={"browser": False, "objects": False, "warnings": False, "reverify": False}, headers=H).json()
+        assert r["ai_features"]["browser"] is False and r["ai_features"]["face"] is True
+        assert state.features["browser"] is False  # phiên đang chạy nhận ngay
+
+        # tắt giám sát trình duyệt: hành vi trình duyệt không còn đẩy rủi ro, không cảnh báo
+        ws.send_json({"type": "windows", "windows": [window(1, hidden_sec=2, tab_switches=3, chars_after_return=40,
+                                                            paste_attempts=2)]})
+        wait_for(lambda: state.last_t_index == 1)
+        assert state.risk == 0
+
+        # tắt phát hiện vật thể: server từ chối khung
+        ws.send_json({"type": "frame", "id": 7, "hi": True, "t": 3, "jpeg": base64.b64encode(jpeg_bytes()).decode()})
+        assert _recv_until(ws, lambda m: m["type"] == "frame_ack") == {"type": "frame_ack", "id": 7, "ok": False}
+
+    st = c.get("/api/exam/state", headers=CH).json()
+    assert st["ai_features"]["objects"] is False and st["warnings"]["enabled"] is False
+    rv = c.post("/api/exam/reverify", files={"image": ("f.jpg", jpeg_bytes())}, headers=CH).json()
+    assert rv["status"] == "SKIPPED"
+    assert any(a["action"] == "exam_ai_features" for a in c.get("/api/admin/audit", headers=H).json())

@@ -1,7 +1,8 @@
 /**
  * Điều phối giám sát trên máy thí sinh (chỉ việc nhẹ; phần nặng ở server):
  *   BlazeFace 1 fps · VAD · nhịp gõ · sự kiện trình duyệt  -> vector 54 chiều mỗi 2 giây
- *   khung 320px đã làm mờ mặt mỗi 5–10 giây (ngẫu nhiên) + chùm 3–5 khung khi có sự kiện
+ *   khung 320px đã làm mờ mặt mỗi 5–10 giây (ngẫu nhiên) + đoạn ±10 giây quanh sự kiện
+ *   (kèm hộp khuôn mặt để vẽ lên khung) + video ±10 giây KHÔNG mờ mặt cho vi phạm camera thấy được
  *   ảnh crop mặt mỗi 1–3 phút (ngẫu nhiên) + khi mặt xuất hiện lại -> FaceReg xác thực lại
  *   watchdog: giao diện làm bài chậm -> giảm tần suất (vẫn một luồng duy nhất)
  */
@@ -19,6 +20,9 @@ import { WarningDetector, warningForGuardEvent, WarningPolicy, type WarningCode 
 export type CandidateWarning = { code: WarningCode; count: number; mode: "toast" | "modal"; source: "client" | "server"; text?: string };
 
 export type AnswerFeatures = () => Record<string, number>;
+
+/** Tính năng AI bật/tắt theo kỳ thi (server: services/ai_features.py). Khóa thiếu = bật. */
+export type AiFeatures = Partial<Record<"face" | "audio" | "browser" | "keystroke" | "objects" | "reverify" | "fusion" | "warnings", boolean>>;
 
 export type MonitorStatus = {
   net: NetStatus;
@@ -44,6 +48,7 @@ type Opts = {
   reverify: { min: number; max: number };
   lowTier: boolean;
   videoEvidence?: boolean;   // kỳ thi có ghi video đoạn vi phạm không (server quyết, xem /api/exam/state)
+  features?: AiFeatures;
   onStatus: (s: MonitorStatus) => void;
   onEvent?: (e: GuardEvent) => void;
   onWarning?: (w: CandidateWarning) => void;
@@ -86,7 +91,7 @@ export class ExamMonitor {
   private missingSince = 0;
   private awaySince = 0;
   private burstUntil = 0;
-  private preroll: { t: number; b64: string }[] = [];   // 10 giây gần nhất, GIỮ TRÊN MÁY, chưa gửi đi đâu
+  private preroll: { t: number; b64: string; faces: number[][] }[] = [];   // 10 giây gần nhất, GIỮ TRÊN MÁY, chưa gửi đi đâu
   private clipSeq = 0;
   private clipCid = "";
   private clipAt = -1e9;
@@ -103,6 +108,9 @@ export class ExamMonitor {
   status: MonitorStatus = { net: "offline", faces: 0, audio: "off", fullscreen: false, lagMs: 0, framesSent: 0,
     lastIdentity: "", windowsSent: 0, degraded: false };
 
+  /** Tính năng có bật cho kỳ thi này không (mặc định bật). */
+  private on = (k: keyof AiFeatures) => this.o.features?.[k] ?? true;
+
   constructor(o: Opts) {
     this.o = o;
     this.transport = new Transport(o.token, o.attemptId, (s) => this.update({ net: s }),
@@ -110,9 +118,9 @@ export class ExamMonitor {
     const w = o.warnings || { enabled: true, cooldown: 30, counts: {}, save: () => {} };
     this.policy = new WarningPolicy(w.cooldown, w.counts, w.save);
     this.guard = new BrowserGuard({
-      questionArea: o.questionArea, t0: this.t0, onReturn: () => this.burst("return"),
+      questionArea: o.questionArea, t0: this.t0, onReturn: () => { if (this.on("browser")) this.burst("return"); },
       onEvent: (e) => {
-        const code = warningForGuardEvent(e.k, e.d);
+        const code = this.on("browser") ? warningForGuardEvent(e.k, e.d) : null;
         if (code) this.warn(code, "client");
         o.onEvent?.(e);
       },
@@ -151,7 +159,7 @@ export class ExamMonitor {
     this.guard.requestFullscreen().then(() => this.update({ fullscreen: this.guard.isFullscreen() }));
     this.transport.start();
     // VAD tải mô hình ở nền; giám sát hình ảnh/trình duyệt chạy ngay
-    this.audio.start(this.o.stream, !this.o.lowTier).catch(() => {}).then(() => this.update({ audio: this.audio.mode }));
+    if (this.on("audio")) this.audio.start(this.o.stream, !this.o.lowTier).catch(() => {}).then(() => this.update({ audio: this.audio.mode }));
     const rafLoop = (t: number) => {
       const gap = t - this.lastRaf;
       // tab bị ẩn thì trình duyệt ngừng vẽ: không tính là máy chậm
@@ -161,12 +169,15 @@ export class ExamMonitor {
     };
     this.rafId = requestAnimationFrame(rafLoop);
     this.o.stream.getVideoTracks().forEach((tr) => tr.addEventListener("ended", () => this.warn("CAMERA_OFF", "client")));
-    this.loopFace();
-    this.loopPreroll();
-    this.startVideoRecorder();
+    // Dò mặt vẫn chạy khi tắt "face" nếu còn gửi ảnh (phải pixel hóa mặt TRƯỚC khi gửi) hoặc còn xác thực lại
+    if (this.on("face") || this.on("objects") || this.on("reverify")) this.loopFace();
+    if (this.on("objects")) {  // tắt thì không có khung lẫn video nào rời máy, nên cũng không cần đệm
+      this.loopPreroll();
+      this.startVideoRecorder();
+    }
     this.timers.push(window.setInterval(() => this.emitWindow(), WINDOW_MS));
-    this.scheduleSample();
-    this.scheduleReverify(rand(20, 40));
+    if (this.on("objects")) this.scheduleSample();
+    if (this.on("reverify")) this.scheduleReverify(rand(20, 40));
   }
 
   // ------------------------------------------------------------ khuôn mặt 1 fps
@@ -177,6 +188,12 @@ export class ExamMonitor {
     this.busyMs += performance.now() - t;
     this.lastFaces = faces;
     const now = this.elapsed();
+    if (!this.on("face")) {  // chỉ giữ khung mặt cho pixel hóa / crop; không đặc trưng, không chùm, không cảnh báo
+      if (faces.length && this.missingSince && now - this.missingSince >= 5) this.reverify("reappear");
+      this.missingSince = faces.length ? 0 : this.missingSince || now;
+      this.timers.push(window.setTimeout(() => this.loopFace(), this.faceInterval));
+      return;
+    }
     const main = faces[0];
     const p = main ? pose(main) : { yaw: 0, pitch: 0 };
     this.faceSamples.push({ t: now, count: faces.length, yaw: p.yaw, pitch: p.pitch,
@@ -205,11 +222,13 @@ export class ExamMonitor {
   // ------------------------------------------------------------ khung mờ mặt
   private async sendFrame(hi: boolean, why: string, cid = "") {
     const t = performance.now();
-    const blob = await blurredFrame(this.o.video, this.lastFaces);
+    const faces = this.lastFaces;
+    const blob = await blurredFrame(this.o.video, faces);
     this.busyMs += performance.now() - t;
     if (!blob) return;
     const b64 = await blobToB64(blob);
-    this.transport.sendFrame(b64, this.elapsed(), hi, why, cid);
+    // chỉ tọa độ hộp (chuẩn hóa), không có ảnh mặt: để vẽ khung lên ảnh bằng chứng đã làm mờ
+    this.transport.sendFrame(b64, this.elapsed(), hi, why, cid, boxesOf(faces));
     this.update({ framesSent: this.transport.framesSent });
   }
 
@@ -253,10 +272,11 @@ export class ExamMonitor {
     this.timers.push(window.setTimeout(async () => {
       if (!this.stopped) {
         try {
-          const blob = await blurredFrame(this.o.video, this.lastFaces);
+          const faces = this.lastFaces;
+          const blob = await blurredFrame(this.o.video, faces);
           if (blob) {
             const now = this.elapsed();
-            this.preroll.push({ t: now, b64: await blobToB64(blob) });
+            this.preroll.push({ t: now, b64: await blobToB64(blob), faces: boxesOf(faces) });
             while (this.preroll.length && now - this.preroll[0].t > CLIP_PRE_S) this.preroll.shift();
           }
         } catch {
@@ -276,15 +296,16 @@ export class ExamMonitor {
     }, delay));
   }
 
-/**
+  /**
    * Ghi một đoạn bằng chứng quanh sự kiện: **10 giây trước** (lấy từ vòng đệm đã có sẵn) + 3 khung dày
    * 400 ms ngay lúc phát hiện + **10 giây sau**. Tối đa một đoạn mỗi 15 giây.
    *
-   * Vẫn là khung JPEG 320 px đã pixel hóa mặt ngay trên máy — không phải video, không có âm thanh.
+   * Khung là JPEG 320 px đã pixel hóa mặt ngay trên máy. Vi phạm camera thấy được (`VIDEO_WHY`) kèm thêm video
+   * KHÔNG làm mờ mặt. Không bao giờ có âm thanh.
    */
   clip(why: string) {
     const now = this.elapsed();
-    if (now < this.burstUntil || this.stopped) return;
+    if (now < this.burstUntil || this.stopped || !this.on("objects")) return;  // tắt hình ảnh: không khung, không video
     this.burstUntil = now + CLIP_POST_S + 5;
     const cid = `${this.windowIndex}-${++this.clipSeq}`;
     this.clipCid = cid;
@@ -293,7 +314,7 @@ export class ExamMonitor {
     this.extraEvents.push({ t: Math.round(now * 10) / 10, k: "clip",
       d: { why, cid, pre: pre.length, pre_s: CLIP_PRE_S, post_s: CLIP_POST_S } });
     // phần trước: đã nằm sẵn trong RAM, gửi ngay với đúng mốc thời gian lúc chụp
-    for (const f of pre) this.transport.sendFrame(f.b64, f.t, true, why, cid);
+    for (const f of pre) this.transport.sendFrame(f.b64, f.t, true, why, cid, f.faces);
     this.update({ framesSent: this.transport.framesSent });
     // ngay tại sự kiện: 3 khung dày để nhìn rõ khoảnh khắc
     for (let i = 0; i < 3; i++) {
@@ -322,7 +343,7 @@ export class ExamMonitor {
   private reverifyBusy = false;
 
   async reverify(reason: "periodic" | "reappear") {
-    if (this.stopped) return;
+    if (this.stopped || !this.on("reverify")) return;
     if (this.reverifyBusy) {
       if (reason === "periodic") this.scheduleReverify(15); // không để mất lịch định kỳ
       return;
@@ -360,6 +381,7 @@ export class ExamMonitor {
     const audio = this.audio.window();
     if (audio.available) for (const code of this.detector.speech(audio.values.speech_ratio)) this.warn(code, "client");
     const g = this.guard.window();
+    const browserOn = this.on("browser"), keyOn = this.on("keystroke");
     const answer = this.o.answerFeatures();
     const lag = Math.max(0, this.lagMax);
     this.lagMax = 0;
@@ -373,10 +395,12 @@ export class ExamMonitor {
     this.transport.offlineInWindow = false;
     const w = {
       t: this.windowIndex++,
-      v: { ...face, ...audio.values, ...g.browser, ...g.keystroke, ...answer, lag_ms: lag, offline: offline ? 1 : 0,
-        monitor_load: load },
-      m: { face: faceAvail ? 1 : 0, audio: audio.available ? 1 : 0, browser: 1, keystroke: 1, answer: 1, system: 1 },
-      ev: [...g.events, ...this.extraEvents.splice(0)],
+      // tính năng tắt: không gửi giá trị của nó, mask = 0 để server bỏ qua luật tương ứng
+      v: { ...(this.on("face") ? face : {}), ...(audio.available ? audio.values : {}), ...(browserOn ? g.browser : {}),
+        ...(keyOn ? g.keystroke : {}), ...answer, lag_ms: lag, offline: offline ? 1 : 0, monitor_load: load },
+      m: { face: faceAvail && this.on("face") ? 1 : 0, audio: audio.available ? 1 : 0, browser: browserOn ? 1 : 0,
+        keystroke: keyOn ? 1 : 0, answer: 1, system: 1 },
+      ev: [...(browserOn ? g.events : []), ...this.extraEvents.splice(0)],
     };
     this.transport.pushWindow(w);
     this.update({ lagMs: Math.round(lag), fullscreen: this.guard.isFullscreen(), degraded, windowsSent: this.windowIndex });
@@ -394,7 +418,7 @@ export class ExamMonitor {
     const now = this.elapsed();
     if (this.clipCid && now - this.clipAt < CLIP_POST_S + 2) {
       for (const f of this.preroll) {
-        if (f.t >= this.clipAt) this.transport.sendFrame(f.b64, f.t, true, "submit", this.clipCid);
+        if (f.t >= this.clipAt) this.transport.sendFrame(f.b64, f.t, true, "submit", this.clipCid, f.faces);
       }
       this.update({ framesSent: this.transport.framesSent });
     }
@@ -408,6 +432,9 @@ export class ExamMonitor {
     setTimeout(() => this.transport.close(), 1500); // cho cửa sổ cuối kịp gửi
   }
 }
+
+/** Tọa độ hộp mặt chuẩn hóa [x, y, w, h] — không có ảnh mặt. */
+const boxesOf = (faces: Face[]) => faces.map((f) => [f.x, f.y, f.w, f.h].map((v) => Math.round(v * 1e4) / 1e4));
 
 function blobToB64(b: Blob): Promise<string> {
   return new Promise((res, rej) => {

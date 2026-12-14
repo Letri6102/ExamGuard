@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api } from "../../api";
+import { api, ApiError, errorText } from "../../api";
+import Icon from "../../components/Icon";
+import { CenterLayout } from "../../components/Layout";
 import { Err } from "../../components/ui";
 
 /** FaceReg chuyển về đây sau check-in: /exam/facereg-callback?ftoken=... */
@@ -13,7 +15,15 @@ export default function FaceRegCallback() {
     if (!ftoken) { setErr("Thiếu mã check-in từ FaceReg."); return; }
     api("candidate", "/api/exam/facereg/callback", { method: "POST", json: { ftoken } })
       .then(() => nav("/exam/check", { replace: true }))
-      .catch((e) => setErr(e.status === 401 ? "Phiên đăng nhập đã hết, hãy đăng nhập lại (cùng trình duyệt)." : e.message));
+      .catch((e) => setErr(e instanceof ApiError && e.status === 401 ? "Phiên đăng nhập đã hết, hãy đăng nhập lại (cùng trình duyệt)." : errorText(e)));
   }, [q, nav]);
-  return <main style={{ maxWidth: 520 }}><div className="card"><h2>Đang xác nhận kết quả xác thực khuôn mặt…</h2><Err msg={err} /></div></main>;
+  return (
+    <CenterLayout>
+      <div className="card" style={{ textAlign: "center" }}>
+        <div className="result-icon info"><Icon name={err ? "alert" : "loader"} size={26} /></div>
+        <h2>Đang xác nhận kết quả xác thực khuôn mặt…</h2>
+        <Err msg={err} />
+      </div>
+    </CenterLayout>
+  );
 }

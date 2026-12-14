@@ -20,7 +20,7 @@ from ..models import (
     Attempt, Candidate, Exam, FeatureWindow, Flag, IdentityCheck, Registration, SessionEvent, SessionReview, User,
 )
 from ..security import audit, decode_token, require_staff
-from ..services.pipeline import clip_dir, clip_path, evidence_path
+from ..services.pipeline import clip_dir, clip_path, evidence_meta, evidence_path
 
 router = APIRouter(prefix="/api/proctor", tags=["proctor"])
 
@@ -147,6 +147,25 @@ def review_flag(flag_id: int, body: FlagReviewIn, request: Request, user: User =
     db.commit()
     audit(db, request, user, "review_flag", str(flag_id), body.status)
     return {"ok": True}
+
+
+@router.get("/flags/{flag_id}/evidence-meta")
+def evidence_list(flag_id: int, request: Request, _: User = Depends(require_staff), db: Session = Depends(get_db)):
+    """Thông tin vẽ kèm các khung bằng chứng của cờ (thứ tự thời gian). Không chứa ảnh: xem ảnh vẫn qua endpoint
+    bên dưới, nơi mỗi lần xem được ghi nhật ký."""
+    f = db.get(Flag, flag_id)
+    if not f:
+        raise HTTPException(404, "Không có cờ này.")
+    s = request.app.state.settings
+    exam_id = db.scalar(select(Registration.exam_id).join(Attempt, Attempt.registration_id == Registration.id)
+                        .where(Attempt.id == f.attempt_id))
+    frames = []
+    for name in json.loads(f.evidence_json):
+        try:
+            frames.append(evidence_meta(s, f.attempt_id, name, exam_id))
+        except ValueError:
+            continue
+    return sorted(frames, key=lambda m: (m["t"] is None, m["t"] or 0, m["name"]))
 
 
 @router.get("/flags/{flag_id}/evidence/{name}")

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, auth } from "../api";
+import { CenterLayout } from "../components/Layout";
 import { Err } from "../components/ui";
 
 /** Lối vào thử nhanh cho giám thị/quản trị: bỏ qua mật khẩu. Chỉ chạy khi server bật DEV_QUICK_LOGIN=1. */
@@ -24,7 +25,7 @@ export default function StaffQuick() {
     })();
   }, [role, nav]);
   return (
-    <main style={{ maxWidth: 480 }}>
+    <CenterLayout>
       <div className="card">
         <h2>Vào thẳng ({role === "admin" ? "quản trị" : "giám thị"}) — chế độ thử</h2>
         <Err msg={err} />
@@ -32,6 +33,6 @@ export default function StaffQuick() {
           {err ? "Server phải chạy với DEV_QUICK_LOGIN=1." : "Đang vào…"}
         </p>
       </div>
-    </main>
+    </CenterLayout>
   );
 }

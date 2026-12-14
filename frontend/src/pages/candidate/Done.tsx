@@ -1,10 +1,14 @@
+import Icon from "../../components/Icon";
+import { CenterLayout } from "../../components/Layout";
+
 export default function Done() {
   return (
-    <main style={{ maxWidth: 520 }}>
-      <div className="card">
+    <CenterLayout>
+      <div className="card" style={{ textAlign: "center" }}>
+        <div className="result-icon ok"><Icon name="check" size={28} /></div>
         <h2>Đã nộp bài</h2>
-        <p>Bài làm của bạn đã được ghi nhận. Camera và micro đã tắt. Bạn có thể đóng trang này.</p>
+        <p className="lead">Bài làm của bạn đã được ghi nhận. Camera và micro đã tắt. Bạn có thể đóng trang này.</p>
       </div>
-    </main>
+    </CenterLayout>
   );
 }

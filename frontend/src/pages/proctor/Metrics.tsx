@@ -1,61 +1,61 @@
-import { api, apiBlob } from "../../api";
+import { api, downloadFile } from "../../api";
 import { ExamSelect, useExamPick } from "../../components/ExamPicker";
-import { Card, Err, StaffHeader, useLoad, useStaff } from "../../components/ui";
+import Icon from "../../components/Icon";
+import { StaffLayout } from "../../components/Layout";
+import { Card, Err, StatCard, useAction, useLoad } from "../../components/ui";
 
 const pct = (x: number | null | undefined) => (x === null || x === undefined ? "–" : `${Math.round(x * 1000) / 10}%`);
 
 export default function Metrics() {
-  const staff = useStaff();
   const [examId, pick, exams] = useExamPick();
   const m = useLoad(() => (examId ? api("staff", `/api/proctor/exams/${examId}/metrics`) : Promise.resolve(null)), [examId]);
   const sys = useLoad(() => api("staff", "/api/analysis/system"));
-  if (!staff) return null;
+  const exp = useAction();
   const d = m.data;
-  const exportCsv = async () => {
-    const b = await apiBlob(`/api/proctor/exams/${examId}/export.csv`);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(b);
-    a.download = `features_exam${examId}.csv`;
-    a.click();
-  };
+  const s = sys.data;
   return (
-    <>
-      <StaffHeader />
-      <main>
-        <Card title="Thống kê đánh giá (số liệu tổng hợp)" actions={<button className="secondary" onClick={exportCsv} disabled={!examId}>Xuất đặc trưng + nhãn (giả danh)</button>}>
-          <ExamSelect id={examId} pick={pick} exams={exams} />
-          <Err msg={m.error} />
-          {d && (
-            <>
-              <div className="kpis" style={{ marginTop: 12 }}>
-                <div className="kpi"><span className="muted">Phiên thi</span><b>{d.attempts}</b></div>
-                <div className="kpi"><span className="muted">Phiên bị gắn cờ</span><b>{d.flagged_attempts}</b></div>
-                <div className="kpi"><span className="muted">Cờ / đã xác nhận / bác</span><b>{d.flags} / {d.flags_by_status.confirmed || 0} / {d.flags_by_status.dismissed || 0}</b></div>
-                <div className="kpi"><span className="muted">Tỉ lệ cờ đúng</span><b>{pct(d.flag_precision)}</b></div>
-                <div className="kpi"><span className="muted">Gian lận trong mẫu không cờ</span><b>{pct(d.unflagged_cheating_rate)}</b><span className="muted">n = {d.unflagged_sample_size}</span></div>
-                <div className="kpi"><span className="muted">Đồng thuận giám thị (κ)</span><b>{d.reviewer_kappa ?? "–"}</b><span className="muted">{d.kappa_pairs} phiên</span></div>
-              </div>
-              <h3>Theo hạng máy (công bằng thiết bị)</h3>
-              <table><thead><tr><th>Hạng</th><th>Phiên</th><th>Tỉ lệ bị gắn cờ</th><th>Cờ xác nhận</th><th>Cờ bị bác</th><th>Tỉ lệ cờ sai</th></tr></thead>
-                <tbody>{Object.entries(d.by_tier).map(([t, v]: [string, any]) => (
-                  <tr key={t}><td>{t}</td><td>{v.attempts}</td><td>{pct(v.flag_rate)}</td><td>{v.confirmed_flags}</td><td>{v.dismissed_flags}</td><td>{pct(v.false_flag_share)}</td></tr>
-                ))}</tbody></table>
-            </>
-          )}
-        </Card>
-        <Card title="Hệ thống (pipeline server)">
-          {sys.data && (
-            <div className="kpis">
-              <div className="kpi"><span className="muted">Chấm rủi ro</span><b>{sys.data.scorer === "fusion" ? "Mô hình hợp nhất" : "Luật ngưỡng"}</b></div>
-              <div className="kpi"><span className="muted">YOLO</span><b>{sys.data.yolo ? "Bật" : "Chưa có mô hình"}</b></div>
-              <div className="kpi"><span className="muted">Hàng đợi</span><b>{sys.data.bus.kind}</b></div>
-              <div className="kpi"><span className="muted">Độ trễ p50 / p95</span><b>{sys.data.latency_p50 ?? "–"} / {sys.data.latency_p95 ?? "–"} s</b></div>
-              <div className="kpi"><span className="muted">Khung đã xử lý</span><b>{(sys.data.frames_processed.hi || 0) + (sys.data.frames_processed.lo || 0)}</b></div>
-              <div className="kpi"><span className="muted">Khung bị bỏ (quá tải)</span><b>{sys.data.bus.frames_dropped ?? "–"}</b></div>
-            </div>
-          )}
-        </Card>
-      </main>
-    </>
+    <StaffLayout title="Thống kê đánh giá" subtitle="Số liệu tổng hợp của kỳ thi và tình trạng pipeline phía server."
+      actions={<><ExamSelect id={examId} pick={pick} exams={exams} />
+        <button className="secondary" disabled={!examId || exp.busy}
+          onClick={() => exp.run(() => downloadFile(`/api/proctor/exams/${examId}/export.csv`, `features_exam${examId}.csv`))}>
+          <Icon name="download" size={16} />Xuất đặc trưng + nhãn</button></>}>
+      <Err msg={m.error || exp.error} />
+      {d && (
+        <>
+          <div className="section-title">Kỳ thi</div>
+          <div className="stats">
+            <StatCard icon="users" label="Phiên thi" value={d.attempts} />
+            <StatCard icon="flag" tone={d.flagged_attempts ? "warn" : "ok"} label="Phiên bị gắn cờ" value={d.flagged_attempts} />
+            <StatCard icon="list" label="Cờ / xác nhận / bác" small
+              value={`${d.flags} / ${d.flags_by_status.confirmed || 0} / ${d.flags_by_status.dismissed || 0}`} />
+            <StatCard icon="checkCircle" tone="ok" label="Tỉ lệ cờ đúng" value={pct(d.flag_precision)} />
+            <StatCard icon="alert" tone="warn" label="Gian lận trong mẫu không cờ" value={pct(d.unflagged_cheating_rate)} hint={`n = ${d.unflagged_sample_size}`} />
+            <StatCard icon="users" label="Đồng thuận giám thị (κ)" value={d.reviewer_kappa ?? "–"} hint={`${d.kappa_pairs} phiên`} />
+          </div>
+          <Card title="Theo hạng máy" subtitle="Kiểm tra công bằng giữa thiết bị yếu và mạnh: tỉ lệ cờ sai không nên dồn vào một hạng.">
+            <div className="table-wrap"><table>
+              <thead><tr><th>Hạng</th><th>Phiên</th><th>Tỉ lệ bị gắn cờ</th><th>Cờ xác nhận</th><th>Cờ bị bác</th><th>Tỉ lệ cờ sai</th></tr></thead>
+              <tbody>{Object.entries(d.by_tier).map(([t, v]: [string, any]) => (
+                <tr key={t}><td><b>{t}</b></td><td className="num">{v.attempts}</td><td className="num">{pct(v.flag_rate)}</td>
+                  <td className="num">{v.confirmed_flags}</td><td className="num">{v.dismissed_flags}</td><td className="num">{pct(v.false_flag_share)}</td></tr>
+              ))}</tbody>
+            </table></div>
+          </Card>
+        </>
+      )}
+      {s && (
+        <>
+          <div className="section-title">Hệ thống</div>
+          <div className="stats">
+            <StatCard icon="cpu" label="Chấm rủi ro" value={s.scorer === "fusion" ? "Mô hình hợp nhất" : "Luật ngưỡng"} small />
+            <StatCard icon="eye" tone={s.yolo ? "ok" : "warn"} label="YOLO" value={s.yolo ? "Đang bật" : "Chưa có mô hình"} small />
+            <StatCard icon="list" label="Hàng đợi" value={s.bus.kind} small />
+            <StatCard icon="clock" label="Độ trễ p50 / p95" value={`${s.latency_p50 ?? "–"} / ${s.latency_p95 ?? "–"} s`} small />
+            <StatCard icon="camera" label="Khung đã xử lý" value={(s.frames_processed.hi || 0) + (s.frames_processed.lo || 0)} />
+            <StatCard icon="alert" tone={s.bus.frames_dropped ? "warn" : "ok"} label="Khung bị bỏ (quá tải)" value={s.bus.frames_dropped ?? "–"} />
+          </div>
+        </>
+      )}
+    </StaffLayout>
   );
 }

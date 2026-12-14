@@ -247,6 +247,17 @@ def test_yolo_summary(tmp_path):
     assert res[0]["obj_phone"] == pytest.approx(0.66) and res[0]["obj_person_extra"] == pytest.approx(0.7)
     assert res[0]["obj_book"] == 0.0 and "obj_headphone" not in res[0]
 
+    # detect: cùng xác suất nhóm + hộp đã NMS, quy về ảnh gốc 320x240 (letterbox đệm 40 px trên/dưới)
+    full = det.detect([jpg, b"not a jpeg"])
+    assert full[1] == (None, [])
+    summary, boxes = full[0]
+    assert summary == res[0]
+    assert json.loads(json.dumps(boxes)) == boxes  # được ghi ra file JSON cạnh ảnh bằng chứng
+    assert [(b["group"], b["conf"]) for b in boxes] == [("obj_person_extra", 0.9), ("obj_person_extra", 0.7), ("obj_phone", 0.66)]
+    phone = boxes[2]
+    assert phone["label"] == "cell phone"
+    assert phone["box"] == pytest.approx([145 / 320, 135 / 240, 175 / 320, 185 / 240], abs=1e-3)
+
 
 def _pipeline_for_evidence(tmp_path):
     """Pipeline thật nhưng không chạy worker: chỉ dùng để gọi `_save_evidence`."""
@@ -270,7 +281,7 @@ def test_evidence_clip_keeps_before_and_after(tmp_path, monkeypatch):
     now = time.time()
     # sự kiện ở giây 100; phần trước 90..100, phần sau 100..110 — gửi lộn xộn như thực tế
     for t_rel in (100.4, 92.0, 100.0, 96.5, 90.0, 100.8):
-        st.burst.append((now, t_rel, b"\xff\xd8jpeg" + str(t_rel).encode(), "w50-1"))
+        st.burst.append((now, t_rel, b"\xff\xd8jpeg" + str(t_rel).encode(), "w50-1", {}))
     names = p._save_evidence(st, flag_id=3)
 
     assert len(names) == 6, names
@@ -285,7 +296,7 @@ def test_evidence_clip_keeps_before_and_after(tmp_path, monkeypatch):
     # phần SAU tới muộn, khi cờ vẫn mở: đệm KHÔNG bị xoá sạch nên lần ghi sau không mất khung cũ,
     # nhưng khung đã ghi rồi thì không ghi lại.
     st.flag_evidence = list(names)
-    st.burst.append((now, 104.0, b"\xff\xd8sau", "w50-1"))
+    st.burst.append((now, 104.0, b"\xff\xd8sau", "w50-1", {}))
     more = p._save_evidence(st, flag_id=3)
     assert len(more) == 1 and "00104.00" in more[0]
 
@@ -297,8 +308,8 @@ def test_evidence_drops_frames_older_than_keep_window(tmp_path):
     p = _pipeline_for_evidence(tmp_path)
     st = AttemptState(attempt_id=8, exam_id=1, tier="mid", threshold=60.0)
     now = time.time()
-    st.burst.append((now - EVIDENCE_KEEP_S - 10, 10.0, b"\xff\xd8cu", "old"))
-    st.burst.append((now, 50.0, b"\xff\xd8moi", "new"))
+    st.burst.append((now - EVIDENCE_KEEP_S - 10, 10.0, b"\xff\xd8cu", "old", {}))
+    st.burst.append((now, 50.0, b"\xff\xd8moi", "new", {}))
     names = p._save_evidence(st, flag_id=1)
     assert len(names) == 1 and "cnew" in names[0]
     assert len(st.burst) == 1, "khung quá cũ phải bị loại khỏi đệm"
@@ -333,7 +344,7 @@ def test_forget_writes_pending_evidence_before_dropping_state(tmp_path):
 
     st = AttemptState(attempt_id=attempt_id, exam_id=1, tier="mid", threshold=60.0)
     st.open_flag = flag_id
-    st.burst.append((time.time(), 18.0, b"\xff\xd8con-trong-dem", "w9-1"))
+    st.burst.append((time.time(), 18.0, b"\xff\xd8con-trong-dem", "w9-1", {}))
     p.states[attempt_id] = st
 
     p.forget(attempt_id)
@@ -368,3 +379,18 @@ def test_schema_contract():
     mods = [f["modality"] for f in s["features"]]
     assert mods == sorted(mods, key=s["modalities"].index)  # nhóm liền nhau (mask theo khối)
     assert json.dumps(s, ensure_ascii=False)
+
+
+def test_evidence_meta_sidecar(tmp_path):
+    """Khung bằng chứng trong thư mục theo kỳ thi phải đọc lại được đúng hộp và lý do đã ghi cạnh nó."""
+    import time
+
+    from app.services.pipeline import AttemptState, evidence_meta
+
+    p = _pipeline_for_evidence(tmp_path)
+    st = AttemptState(7, 1, "mid", 60.0)
+    box = {"group": "obj_phone", "label": "cell phone", "conf": 0.9, "box": [0.1, 0.1, 0.2, 0.2]}
+    st.burst.append((time.time(), 12.5, b"\xff\xd8x", "w6-1", {"why": "PHONE", "faces": [], "detections": [box]}))
+    name, = p._save_evidence(st, flag_id=3)
+    meta = evidence_meta(p.s, 7, name, 1)
+    assert meta["t"] == 12.5 and meta["why"] == "PHONE" and meta["detections"] == [box]

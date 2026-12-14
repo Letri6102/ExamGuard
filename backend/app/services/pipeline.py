@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -18,7 +19,8 @@ from sqlalchemy import insert, select, update
 
 from .. import db as dbmod
 from ..config import Settings
-from ..models import Attempt, FeatureWindow, Flag, Registration, SessionEvent
+from ..models import Attempt, Exam, FeatureWindow, Flag, Registration, SessionEvent
+from . import ai_features
 from .bus import CandidateHub, Hub, InMemoryBus
 from .risk import FeatureSpec, FusionScorer, RuleScorer, load_scorer, update_risk
 from .vision import load_detector
@@ -63,10 +65,12 @@ class AttemptState:
     flag_evidence: list[str] = field(default_factory=list)
     last_push: float = -1.0
     last_push_at: float = 0.0
-    # (thời điểm nhận, t_rel, jpeg, mã đoạn). Một đoạn ±10 giây khoảng 22 khung, giữ đủ chỗ cho hai đoạn.
+    # (thời điểm nhận, t_rel, jpeg, mã đoạn, meta). Một đoạn ±10 giây khoảng 22 khung, giữ đủ chỗ cho hai đoạn.
+    # meta = lý do chụp + hộp mặt + hộp YOLO, ghi cạnh ảnh (.json) khi có cờ
     burst: deque = field(default_factory=lambda: deque(maxlen=64))
     last_t_index: int = -1
     warned: dict[str, float] = field(default_factory=dict)  # mã cảnh báo -> lần gửi gần nhất
+    features: dict[str, bool] = field(default_factory=lambda: dict(ai_features.DEFAULTS))  # bật/tắt theo kỳ thi
 
 
 class Pipeline:
@@ -106,10 +110,16 @@ class Pipeline:
             n += 1
         return n
 
-    async def ingest_frame(self, attempt_id: int, jpeg: bytes, t_rel: float, high: bool, reason: str = "") -> bool:
+    async def ingest_frame(self, attempt_id: int, jpeg: bytes, t_rel: float, high: bool, reason: str = "",
+                           faces: list[list[float]] | None = None, cid: str = "") -> bool:
+        """`faces`: hộp khuôn mặt máy thí sinh đã dò (chuẩn hóa [x, y, w, h]) — chỉ để vẽ lên khung bằng chứng."""
         if len(jpeg) > 300_000:
             return False
+        st = await self.state(attempt_id)
+        if st is not None and not st.features.get("objects", True):
+            return False  # kỳ thi tắt phát hiện vật thể: không nhận khung (kể cả máy thí sinh cũ vẫn gửi)
         return await self.bus.publish_frame({"a": attempt_id, "t": t_rel, "hi": high, "why": reason, "jpeg": jpeg,
+                                             "faces": _clean_faces(faces), "cid": cid,
                                              "rx": time.time()}, high)
 
     def on_identity(self, attempt_id: int, status: str, score: float | None) -> None:
@@ -125,10 +135,11 @@ class Pipeline:
             if not row:
                 return None
             att, exam_id = row
+            feats = ai_features.resolve(db.scalar(select(Exam.ai_features_json).where(Exam.id == exam_id)))
             open_flag = db.scalar(select(Flag.id).where(Flag.attempt_id == attempt_id, Flag.status == "open",
                                                         Flag.end_t >= 0).order_by(Flag.id.desc()).limit(1))
         thr = self.s.tier_thresholds.get(att.device_tier, self.s.flag_threshold)
-        st = AttemptState(attempt_id, exam_id, att.device_tier, thr, risk=att.risk, peak=att.risk_peak)
+        st = AttemptState(attempt_id, exam_id, att.device_tier, thr, risk=att.risk, peak=att.risk_peak, features=feats)
         st.open_flag = open_flag if att.risk >= 0.7 * thr else None
         if isinstance(self.scorer, FusionScorer):
             st.h = self.scorer.init_state()
@@ -141,6 +152,15 @@ class Pipeline:
             if st:
                 self.states[attempt_id] = st
         return st
+
+    def set_exam_features(self, exam_id: int, feats: dict[str, bool]) -> None:
+        """Quản trị đổi bật/tắt: áp dụng ngay cho các phiên đang giữ trong RAM của kỳ thi đó."""
+        for st in self.states.values():
+            if st.exam_id == exam_id:
+                st.features = dict(feats)
+                if not feats.get("objects", True):
+                    st.objects.clear()
+                    st.burst.clear()
 
     def forget(self, attempt_id: int) -> None:
         """Bỏ trạng thái trong RAM — nhưng GHI NỐT bằng chứng trước đã.
@@ -212,7 +232,12 @@ class Pipeline:
             values.update(sv)
             masks.update(sm)
             masks.setdefault("answer", 1)
-            if isinstance(self.scorer, FusionScorer):
+            for feat, modality in ai_features.FEATURE_MODALITY.items():
+                if not st.features.get(feat, True):  # tính năng bị tắt: luật của modality đó không được dùng
+                    masks[modality] = 0
+            if isinstance(self.scorer, FusionScorer) and not st.features.get("fusion", True):
+                prob, reasons = self.scorer.rules.score(values, masks)
+            elif isinstance(self.scorer, FusionScorer):
                 prob, reasons, st.h = self.scorer.score(values, masks, st.h)
             else:
                 prob, reasons = self.scorer.score(values, masks)
@@ -247,7 +272,7 @@ class Pipeline:
                 self.latencies.append(time.time() - rx)
 
     def _server_warnings(self, st: AttemptState, reasons: list[dict], flag_ops: list[dict], now: float) -> list[tuple[int, dict]]:
-        if not self.s.candidate_warnings:
+        if not self.s.candidate_warnings or not st.features.get("warnings", True):
             return []
         codes = [r["code"] for r in reasons if r["code"] in SERVER_WARNINGS]
         if self.s.warn_on_flag and any(op["op"] == "create" for op in flag_ops):
@@ -294,12 +319,16 @@ class Pipeline:
         cutoff = time.time() - EVIDENCE_KEEP_S
         st.burst = deque((e for e in st.burst if e[0] >= cutoff), maxlen=st.burst.maxlen)
         names = []
-        for at, t_rel, jpeg, cid in sorted(st.burst, key=lambda e: (e[3], e[1])):
+        for at, t_rel, jpeg, cid, meta in sorted(st.burst, key=lambda e: (e[3], e[1])):
             # tên sắp xếp được: đoạn trước, rồi thời điểm trong đoạn (đệm 0 để so sánh chuỗi ra đúng thứ tự)
             name = f"flag{flag_id}_c{cid or 'x'}_{max(t_rel, 0):09.2f}.jpg"
             if name in st.flag_evidence or name in names:
                 continue
             (folder / name).write_bytes(jpeg)
+            try:  # thông tin vẽ kèm là phụ: hỏng thì vẫn giữ ảnh, không được làm hỏng cả lô ghi CSDL
+                (folder / (name[:-4] + ".json")).write_text(json.dumps({"t": round(t_rel, 2), **meta}), encoding="utf-8")
+            except (TypeError, ValueError, OSError):
+                log.exception("Không ghi được thông tin hộp cho %s", name)
             names.append(name)
         return names[-EVIDENCE_PER_SAVE:]
 
@@ -355,8 +384,11 @@ class Pipeline:
 
     async def _process_frames(self, frames: list[dict]) -> None:
         now = time.time()
-        results = await asyncio.to_thread(self.detector.predict, [f["jpeg"] for f in frames]) if self.detector else [None] * len(frames)
-        for f, res in zip(frames, results):
+        if self.detector is None:
+            results: list[tuple[dict | None, list[dict]]] = [(None, [])] * len(frames)
+        else:
+            results = await asyncio.to_thread(self.detector.detect, [f["jpeg"] for f in frames])
+        for f, (res, boxes) in zip(frames, results):
             st = await self.state(int(f["a"]))
             if st is None:
                 continue
@@ -367,7 +399,8 @@ class Pipeline:
                     st.objects[g] = (conf, now)
             if f.get("hi") and self.s.evidence_frames == "flagged":
                 # chỉ giữ tạm trong RAM, ghi xuống đĩa khi có cờ
-                st.burst.append((now, float(f.get("t", 0)), f["jpeg"], str(f.get("cid") or "")[:24]))
+                meta = {"why": f.get("why", ""), "faces": f.get("faces") or [], "detections": boxes}
+                st.burst.append((now, float(f.get("t", 0)), f["jpeg"], str(f.get("cid") or "")[:24], meta))
             # khung không được lưu xuống đĩa ở bước này
 
     # ------------------------------------------------------------------ thống kê
@@ -415,6 +448,30 @@ def clip_path(settings: Settings, attempt_id: int, name: str, exam_id: int | Non
     if "/" in name or "\\" in name or not name.endswith((".webm", ".mp4")):
         raise ValueError("bad name")
     return clip_dir(settings, exam_id, attempt_id) / name
+
+
+def _clean_faces(faces) -> list[list[float]]:
+    """Hộp mặt từ máy thí sinh là dữ liệu không tin cậy: tối đa 6 hộp, mỗi hộp 4 số trong [0, 1]."""
+    out = []
+    for f in (faces or [])[:6]:
+        try:
+            box = [min(1.0, max(0.0, float(v))) for v in f[:4]]
+        except (TypeError, ValueError):
+            continue
+        if len(box) == 4 and all(math.isfinite(v) for v in box):
+            out.append([round(v, 4) for v in box])
+    return out
+
+
+def evidence_meta(settings: Settings, attempt_id: int, name: str, exam_id: int | None = None) -> dict:
+    """Thông tin vẽ kèm một khung bằng chứng (thời điểm, lý do chụp, hộp mặt, hộp YOLO); khung cũ không có thì rỗng."""
+    p = evidence_path(settings, attempt_id, name, exam_id).with_suffix(".json")
+    try:
+        meta = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        meta = {}
+    return {"name": name, "t": meta.get("t"), "why": meta.get("why", ""), "faces": meta.get("faces", []),
+            "detections": meta.get("detections", [])}
 
 
 def evidence_path(settings: Settings, attempt_id: int, name: str, exam_id: int | None = None) -> Path:

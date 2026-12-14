@@ -17,6 +17,7 @@ from .. import db as dbmod
 from ..db import get_db
 from ..models import Answer, Attempt, Candidate, Exam, IdentityCheck, PaperItem, Question, Registration, SessionEvent
 from ..security import current_attempt, decode_token
+from ..services import ai_features
 from ..services.facereg import FaceRegError
 from ..services.pipeline import VIDEO_WHY, clip_dir
 from ..services.paper import generate_paper, grade, render_item, to_original
@@ -55,6 +56,7 @@ def state(request: Request, att: Attempt = Depends(current_attempt), db: Session
     exam, cand, _ = _ctx(db, att)
     fr = request.app.state.facereg
     total = len(exam.questions)
+    feats = ai_features.resolve(exam.ai_features_json)
     answered_pos = [pos for (pos,) in db.execute(
         select(PaperItem.position).join(Answer, (Answer.attempt_id == PaperItem.attempt_id) & (Answer.question_id == PaperItem.question_id))
         .where(PaperItem.attempt_id == att.id, Answer.value_json.not_in(["null", '""', "[]"])))]
@@ -71,7 +73,8 @@ def state(request: Request, att: Attempt = Depends(current_attempt), db: Session
         "progress": {"answered": len(answered_pos), "answered_positions": sorted(answered_pos), "total": total},
         "reverify": {"min": request.app.state.settings.reverify_min_seconds,
                      "max": request.app.state.settings.reverify_max_seconds},
-        "warnings": {"enabled": request.app.state.settings.candidate_warnings,
+        "ai_features": feats,
+        "warnings": {"enabled": request.app.state.settings.candidate_warnings and feats["warnings"],
                      "cooldown": request.app.state.settings.warning_cooldown_seconds},
         "video_evidence": request.app.state.settings.evidence_video == "flagged",
         "schema_version": request.app.state.settings.schema["version"],
@@ -270,7 +273,10 @@ async def upload_clip(request: Request, file: UploadFile = File(...), t: float =
     if why not in VIDEO_WHY:
         raise HTTPException(400, "Lý do này không được ghi video.")
     _require_in_progress(db, att)
-    exam_id = db.scalar(select(Registration.exam_id).where(Registration.id == att.registration_id))
+    exam, _, _ = _ctx(db, att)
+    if not ai_features.resolve(exam.ai_features_json)["objects"]:   # tắt hình ảnh bằng chứng thì tắt cả video
+        raise HTTPException(404, "Kỳ thi không ghi video đoạn vi phạm.")
+    exam_id = exam.id
     folder = clip_dir(s, exam_id, att.id)
     folder.mkdir(parents=True, exist_ok=True)
     if sum(1 for _ in folder.glob("*.webm")) + sum(1 for _ in folder.glob("*.mp4")) >= s.clips_per_attempt:
@@ -298,7 +304,8 @@ async def reverify(request: Request, image: UploadFile = File(...), reason: str 
     s = request.app.state.settings
     nxt = random.randint(s.reverify_min_seconds, s.reverify_max_seconds)
     fr = request.app.state.facereg
-    if not fr.enabled or not att.facereg_token:
+    exam, _, _ = _ctx(db, att)
+    if not fr.enabled or not att.facereg_token or not ai_features.resolve(exam.ai_features_json)["reverify"]:
         return {"status": "SKIPPED", "next_in": nxt}
     data = await image.read(400_000)
     res = await fr.reverify(att.facereg_token, data)
@@ -363,8 +370,10 @@ async def ws_exam(ws: WebSocket, token: str = ""):
                     jpeg = base64.b64decode(msg.get("jpeg", ""), validate=True)
                 except (binascii.Error, ValueError):
                     continue
+                faces = msg.get("faces")
                 ok = await pipe.ingest_frame(attempt_id, jpeg, float(msg.get("t", 0)), bool(msg.get("hi")),
-                                             str(msg.get("why", ""))[:32])
+                                             str(msg.get("why", ""))[:32], faces if isinstance(faces, list) else None,
+                                             str(msg.get("cid") or "")[:24])
                 if msg.get("id") is not None:
                     await ws.send_json({"type": "frame_ack", "id": msg["id"], "ok": ok})
             elif kind == "ping":

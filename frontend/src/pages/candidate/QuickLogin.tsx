@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { api, auth } from "../../api";
-import { Err } from "../../components/ui";
+import { api, auth, errorText } from "../../api";
+import { CenterLayout } from "../../components/Layout";
+import { Alert, Err } from "../../components/ui";
 
 /** Lối vào thử nhanh: bỏ qua mã dự thi. Chỉ chạy khi server bật DEV_QUICK_LOGIN=1. */
 export default function QuickLogin() {
@@ -12,34 +13,25 @@ export default function QuickLogin() {
   const exam = sp.get("exam") || "DEMO01";
   const sv = sp.get("sv") || "SV001";
   useEffect(() => {
-    if (done.current) return;   // StrictMode gọi effect hai lần
+    if (done.current) return; // StrictMode gọi effect hai lần
     done.current = true;
-    (async () => {
-      try {
-        const r = await api(null, "/api/auth/dev-login", {
-          method: "POST",
-          json: { exam_code: exam, candidate_code: sv },
-        });
+    api(null, "/api/auth/dev-login", { method: "POST", json: { exam_code: exam, candidate_code: sv } })
+      .then((r) => {
         auth.set("candidate", r.token, r);
         nav(r.attempt.status === "in_progress" ? "/exam/take" : "/exam/check", { replace: true });
-      } catch (e: any) {
-        setErr(e.message);
-      }
-    })();
+      })
+      .catch((e) => setErr(errorText(e)));
   }, [exam, sv, nav]);
   return (
-    <main style={{ maxWidth: 480 }}>
+    <CenterLayout>
       <div className="card">
-        <h2>Vào thẳng phiên thi (chế độ thử)</h2>
-        <p className="muted">{exam} / {sv} — bỏ qua mã dự thi.</p>
+        <h2>Vào thẳng phiên thi</h2>
+        <p className="lead">Chế độ thử · {exam} / {sv} — bỏ qua mã dự thi.</p>
         <Err msg={err} />
-        {err ? (
-          <p className="muted">Server phải chạy với <code>DEV_QUICK_LOGIN=1</code> và đã có dữ liệu demo
-            (<code>python -m app.seed_demo</code>).</p>
-        ) : (
-          <p className="muted">Đang vào…</p>
-        )}
+        {err
+          ? <Alert tone="info">Server phải chạy với <code>DEV_QUICK_LOGIN=1</code> và đã có dữ liệu demo (<code>python -m app.seed_demo</code>).</Alert>
+          : <p className="muted">Đang vào…</p>}
       </div>
-    </main>
+    </CenterLayout>
   );
 }

@@ -17,6 +17,7 @@ from ..models import (
     Attempt, AuditLog, Candidate, Exam, ExamQuestion, Question, Registration, Shift, User,
 )
 from ..security import audit, hash_password, random_code, require_admin
+from ..services import ai_features
 from ..services.paper import render_text, safe_eval, sample_params
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
@@ -153,6 +154,7 @@ class ExamIn(BaseModel):
     use_variants: bool = True
     allow_back: bool = True
     require_facereg: bool = True
+    ai_features: dict[str, bool] | None = None  # None khi sửa = giữ nguyên; khi tạo = mặc định
 
 
 def exam_out(e: Exam, db: Session) -> dict:
@@ -161,6 +163,7 @@ def exam_out(e: Exam, db: Session) -> dict:
             "per_question_seconds": e.per_question_seconds, "shuffle_questions": e.shuffle_questions,
             "shuffle_options": e.shuffle_options, "use_variants": e.use_variants, "allow_back": e.allow_back,
             "require_facereg": e.require_facereg, "status": e.status,
+            "ai_features": ai_features.resolve(e.ai_features_json),
             "question_ids": [x.question_id for x in e.questions], "registrations": n_reg}
 
 
@@ -173,20 +176,52 @@ def list_exams(_: User = Depends(require_admin), db: Session = Depends(get_db)):
 def create_exam(body: ExamIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
     if db.scalar(select(Exam.id).where(Exam.code == body.code)):
         raise HTTPException(409, "Mã kỳ thi đã tồn tại.")
-    e = Exam(**body.model_dump())
+    data = body.model_dump(exclude={"ai_features"})
+    e = Exam(**data, ai_features_json=json.dumps(ai_features.clean(body.ai_features)))
     db.add(e)
     db.commit()
     return exam_out(e, db)
 
 
 @router.put("/exams/{exam_id}")
-def update_exam(exam_id: int, body: ExamIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def update_exam(exam_id: int, body: ExamIn, request: Request, _: User = Depends(require_admin),
+                db: Session = Depends(get_db)):
     e = db.get(Exam, exam_id)
     if not e:
         raise HTTPException(404, "Không tìm thấy kỳ thi.")
-    for k, v in body.model_dump().items():
+    for k, v in body.model_dump(exclude={"ai_features"}).items():
         setattr(e, k, v)
+    if body.ai_features is not None:
+        e.ai_features_json = json.dumps(ai_features.clean(body.ai_features))
     db.commit()
+    if body.ai_features is not None:
+        request.app.state.pipeline.set_exam_features(e.id, ai_features.resolve(e.ai_features_json))
+    return exam_out(e, db)
+
+
+@router.get("/ai-features")
+def list_ai_features(_: User = Depends(require_admin)):
+    """Danh mục tính năng AI (nhãn, mô tả, mặc định) cho bảng bật/tắt trên trang quản trị."""
+    return ai_features.catalog()
+
+
+@router.put("/exams/{exam_id}/ai-features")
+def set_ai_features(exam_id: int, body: dict[str, bool], request: Request, user: User = Depends(require_admin),
+                    db: Session = Depends(get_db)):
+    """Bật/tắt từng tính năng (gửi một phần là được). Server áp dụng ngay cho phiên đang chạy; máy thí sinh
+    áp dụng khi bắt đầu hoặc tải lại trang làm bài."""
+    e = db.get(Exam, exam_id)
+    if not e:
+        raise HTTPException(404, "Không tìm thấy kỳ thi.")
+    changes = ai_features.clean(body)
+    if not changes:
+        raise HTTPException(422, "Không có tính năng hợp lệ.")
+    stored = ai_features.clean(json.loads(e.ai_features_json or "{}"))
+    stored.update(changes)
+    e.ai_features_json = json.dumps(stored)
+    db.commit()
+    request.app.state.pipeline.set_exam_features(e.id, ai_features.resolve(stored))
+    audit(db, request, user, "exam_ai_features", e.code, json.dumps(changes))
     return exam_out(e, db)
 
 
@@ -432,6 +467,8 @@ def purge_evidence(request: Request, body: PurgeIn | None = None, user: User = D
         try:
             p.unlink()
             deleted += 1
+            if p.suffix.lower() == ".jpg":   # file thông tin hộp đi kèm khung, không để mồ côi
+                p.with_suffix(".json").unlink(missing_ok=True)
         except OSError:
             pass
     for d in sorted(s.evidence_dir.rglob("*"), key=lambda x: len(x.parts), reverse=True):

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { CandidateWarning } from "../monitor/monitor";
 import { warningMessage } from "../monitor/warnings";
+import Icon from "./Icon";
 
 export type ShownWarning = CandidateWarning & { id: number; at: number };
 
@@ -43,12 +44,12 @@ export default function WarningCenter({ toasts, modal, onDismissToast, onAck }: 
         return (
           <div className="overlay warning-overlay" role="alertdialog" aria-modal="true" aria-labelledby="warn-title">
             <div className={`card warning-card ${m.severity}`}>
-              <h2 id="warn-title">⚠ {m.title}</h2>
+              <h2 id="warn-title"><Icon name="alert" size={22} />{m.title}</h2>
               <p>{m.text}</p>
               {modal.code !== "PROCTOR" && modal.count >= 2 && (
                 <p className="muted">Số lần đã cảnh báo về hành vi này: {modal.count}</p>
               )}
-              <button autoFocus onClick={() => onAck(modal)}>Tôi đã hiểu</button>
+              <button className="block" autoFocus onClick={() => onAck(modal)}>Tôi đã hiểu</button>
             </div>
           </div>
         );

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiBlob, fmtSec } from "../api";
+import Icon from "./Icon";
 
 export type Clip = { file: string; t: number; why: string; part: number; bytes: number };
 
@@ -8,6 +9,7 @@ export const WHY_VI: Record<string, string> = {
   no_face: "Không thấy khuôn mặt",
   multi_face: "Có từ 2 khuôn mặt trong khung hình",
   head_away: "Quay đầu khỏi màn hình quá lâu",
+  sample: "Khung mẫu ngẫu nhiên",
   return: "Quay lại sau khi rời trang thi",
   submit: "Đoạn cuối trước khi nộp bài",
   PHONE: "Phát hiện điện thoại",
@@ -80,14 +82,15 @@ export function ClipPlayer({ attemptId, group }: { attemptId: number; group: Cli
         <b>{whyLabel(group.why)}</b>
         <span className="muted"> · {fmtSec(group.from)} – {fmtSec(group.to)} · {group.clips.length} phần · {kb} KB</span>
       </div>
-      {!open && <button className="secondary" onClick={() => setOpen(true)}>Xem video (có ghi nhật ký)</button>}
+      {!open && <button className="secondary sm" style={{ marginTop: 8 }} onClick={() => setOpen(true)}>
+        <Icon name="play" size={14} />Xem video (có ghi nhật ký)</button>}
       {open && !!urls.length && (
         <>
           <video ref={ref} src={urls[i]} controls autoPlay muted playsInline
             onEnded={() => setI((k) => (k + 1 < urls.length ? k + 1 : k))} />
-          <div className="muted">Phần {i + 1}/{urls.length}{" "}
+          <div className="cluster muted">Phần {i + 1}/{urls.length}
             {urls.map((_, k) => (
-              <button key={k} className="secondary" disabled={k === i} onClick={() => setI(k)}>{k + 1}</button>
+              <button key={k} className="secondary sm" disabled={k === i} onClick={() => setI(k)}>{k + 1}</button>
             ))}
           </div>
         </>
@@ -95,4 +98,10 @@ export function ClipPlayer({ attemptId, group }: { attemptId: number; group: Cli
       {err && <div className="muted">{err}</div>}
     </div>
   );
+}
+
+/** Danh sách video vi phạm của một phiên. */
+export function ClipList({ attemptId, clips }: { attemptId: number; clips: Clip[] }) {
+  const groups = useMemo(() => groupClips(clips), [clips]);  // giữ nguyên tham chiếu để trình phát không tải lại
+  return <>{groups.map((g) => <ClipPlayer key={g.cid} attemptId={attemptId} group={g} />)}</>;
 }

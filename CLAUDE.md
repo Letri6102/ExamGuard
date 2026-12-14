@@ -110,7 +110,10 @@ frontend/src/monitor/*  ──1 WebSocket──▶  routers/exam.py (ws_router) 
 
 Những bất biến đã mã hóa trong pipeline, đừng vô tình phá:
 - Cửa sổ gửi bù sau khi mất mạng (`t_index <= last_t_index`) **được lưu nhưng không làm đổi** risk hiện tại.
-- Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ.
+- Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ. Mỗi ảnh
+  có file `.json` cùng tên (lý do chụp, hộp mặt máy thí sinh gửi, hộp YOLO từ `YoloDetector.detect`) để
+  `EvidencePlayer.tsx` phát lại chuỗi khung có vẽ hộp. Ghi file `.json` hỏng không được làm hỏng lô ghi CSDL; dọn bằng
+  chứng phải xóa cả hai file.
 - **Đoạn bằng chứng ±10 giây** (`monitor.ts::clip`): máy thí sinh luôn giữ một vòng đệm 10 giây khung đã mờ mặt
   **trong RAM, không gửi đi**; có sự kiện mới gửi cả phần trước đó + 3 khung dày 400 ms + 10 giây sau, cùng một
   `cid`. Nhờ vòng đệm này mà cả sự kiện do **server** phát hiện (điện thoại, màn hình phụ — máy thí sinh không tự
@@ -209,6 +212,11 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
 - `services/paper.py`: sinh đề riêng cho từng thí sinh (hoán vị câu/đáp án, tham số, cách diễn đạt) + watermark hiển
   thị + truy vết lộ đề (`find_watermarks`, dấu vân tay nội dung). `safe_eval`/`sample_params` là sandbox tính toán
   tham số — có test chặn thực thi mã.
+- `services/ai_features.py`: danh mục tính năng AI bật/tắt **theo kỳ thi** (`Exam.ai_features_json`, chỉ lưu khóa đã
+  đặt, thiếu = bật). Áp dụng ở cả hai đầu: máy thí sinh (`monitor.ts`, đọc từ `/api/exam/state`) không chạy/không gửi,
+  và pipeline che modality qua `FEATURE_MODALITY`, từ chối khung khi tắt `objects`, chỉ chấm luật khi tắt `fusion` —
+  để máy thí sinh cũ vẫn bị chặn. Tắt `face` vẫn phải dò mặt nếu còn gửi ảnh (pixel hóa mặt trước khi gửi).
+  Repo không có hệ migration: cột thêm vào bảng đã có phải khai báo ở `db._LATE_COLUMNS`.
 - `services/collusion.py`: phân tích sau giờ thi — chỉ số ω có điều kiện năng lực/độ khó, đáp án quy về đề gốc,
   ngưỡng Bonferroni, lọc trước bằng đáp án sai hiếm, DTW thời gian, nhóm Louvain (`networkx`).
 - `services/bus.py`: `InMemoryBus` (1 tiến trình) và `RedisBus` (Redis Streams, nhiều tiến trình), cùng `Hub` /
@@ -219,13 +227,19 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
   giám sát), `proctor` (dashboard, chi tiết phiên, duyệt cờ = nhãn, thống kê C4/C5, xuất đặc trưng), `analysis`
   (thông đồng, truy vết lộ đề).
 - Mọi lần giám thị xem bằng chứng đều ghi `AuditLog`; dữ liệu xuất ra chỉ có mã giả danh.
+- Frontend: trang giám thị/quản trị bọc trong `components/Layout.tsx::StaffLayout` (thanh bên + tự kiểm tra đăng nhập,
+  `adminOnly` chặn ở giao diện); trang công khai/thí sinh dùng `CenterLayout`. Thao tác có trạng thái chạy/lỗi dùng
+  `useAction` trong `components/ui.tsx`; icon là SVG tự vẽ ở `components/Icon.tsx` (không thêm thư viện UI). Màu chỉ
+  dùng biến CSS ở `styles.css` (có bản tối); nút đỏ/xanh dùng `--danger`/`--success`, không dùng `--bad`/`--ok`
+  (hai biến này nhạt ở chế độ tối, chỉ dành cho chữ và nền nhãn).
 
 ## Nguyên tắc thiết kế không được vi phạm
 
 - **Dữ liệu thô không rời máy thí sinh — trừ đoạn vi phạm.** Luồng chạy liên tục vẫn chỉ có: 54 số/2 giây, JPEG
   320px đã **pixel hóa mặt ngay trên máy**, ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm).
   **Ngoại lệ có chủ đích:** khi phát hiện dấu hiệu bất thường, máy thí sinh gửi thêm một đoạn **video ~±10 giây,
-  KHÔNG làm mờ mặt** (`monitor/videoclip.ts` → `POST /api/exam/clip`, bật/tắt bằng `EVIDENCE_VIDEO`). Lý do:
+  KHÔNG làm mờ mặt** (`monitor/videoclip.ts` → `POST /api/exam/clip`, bật/tắt bằng `EVIDENCE_VIDEO`;
+  kỳ thi tắt tính năng `objects` thì server từ chối cả khung lẫn video). Lý do:
   khung 320px mặt pixel hóa 6×8 **không đủ để giám thị kết luận** đúng người hay đúng hành vi, mà kết luận lại là
   việc của giám thị — bằng chứng không xem được thì không phải bằng chứng. Đánh đổi: đoạn đó là **dữ liệu sinh
   trắc học**, nên (a) chỉ sinh ra khi có sự kiện, không quay cả buổi, (b) mỗi lần xem/tải ghi `AuditLog`,

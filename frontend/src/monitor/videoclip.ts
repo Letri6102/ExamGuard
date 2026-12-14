@@ -21,6 +21,7 @@ export const PRE_SEGS = 2;         // số đoạn giữ sẵn (10 giây trướ
 export const POST_SEGS = 2;        // số đoạn ghi thêm sau vi phạm (10 giây sau)
 
 type Seg = { t: number; blob: Blob };
+type Upload = (seg: Seg, why: string, cid: string, part: number) => void;
 
 function pickMime(): string {
   const want = ["video/webm;codecs=vp9", "video/webm;codecs=vp8", "video/webm", "video/mp4"];
@@ -33,14 +34,18 @@ function pickMime(): string {
 export class ClipRecorder {
   private rec: MediaRecorder | null = null;
   private ring: Seg[] = [];
-  private segStart = 0;
   private pending: { why: string; cid: string; left: number }[] = [];
   private stopped = false;
   readonly mime: string;
+  private stream: MediaStream;
+  private elapsed: () => number;
+  private upload: Upload;
 
   /** `elapsed` trả về giây tính từ lúc bắt đầu làm bài; `upload` tải một đoạn lên server. */
-  constructor(private stream: MediaStream, private elapsed: () => number,
-              private upload: (seg: Seg, why: string, cid: string, part: number) => void) {
+  constructor(stream: MediaStream, elapsed: () => number, upload: Upload) {
+    this.stream = stream;
+    this.elapsed = elapsed;
+    this.upload = upload;
     this.mime = pickMime();
   }
 
@@ -50,19 +55,29 @@ export class ClipRecorder {
 
   start(): boolean {
     if (!this.supported || this.rec) return false;
+    if (!this.record()) return false;
+    this.cycle();
+    return true;
+  }
+
+  /**
+   * Bắt đầu một đoạn mới. Mỗi đoạn một `MediaRecorder` riêng và giữ mốc bắt đầu của chính nó: `dataavailable` tới
+   * SAU khi đoạn kế đã bắt đầu, nên dùng chung một biến mốc thì mọi đoạn bị ghi muộn đúng một đoạn (5 giây).
+   */
+  private record(): boolean {
     // Chỉ lấy track hình: tiếng không rời máy.
     const videoOnly = new MediaStream(this.stream.getVideoTracks());
+    const t = Math.max(this.elapsed(), 0);
     try {
-      this.rec = new MediaRecorder(videoOnly, { mimeType: this.mime, videoBitsPerSecond: 500_000 });
+      const rec = new MediaRecorder(videoOnly, { mimeType: this.mime, videoBitsPerSecond: 500_000 });
+      rec.ondataavailable = (e) => this.onSegment(e.data, t);
+      rec.start();
+      this.rec = rec;
+      return true;
     } catch {
       this.rec = null;
       return false;
     }
-    this.rec.ondataavailable = (e) => this.onSegment(e.data);
-    this.segStart = this.elapsed();
-    this.rec.start();
-    this.cycle();
-    return true;
   }
 
   /** Dừng rồi bật lại ngay: mỗi lần dừng sinh ra một file WebM trọn vẹn. */
@@ -76,20 +91,14 @@ export class ClipRecorder {
         /* bỏ qua */
       }
       if (this.stopped) return;
-      try {
-        this.segStart = this.elapsed();
-        this.rec.start();
-      } catch {
-        /* camera đã tắt */
-        return;
-      }
+      if (!this.record()) return;   // camera đã tắt
       this.cycle();
     }, SEG_MS);
   }
 
-  private onSegment(blob: Blob) {
+  private onSegment(blob: Blob, t: number) {
     if (!blob || !blob.size) return;
-    const seg: Seg = { t: Math.max(this.segStart, 0), blob };
+    const seg: Seg = { t, blob };
     // đoạn nào đang được một vi phạm chờ thì tải lên, còn lại chỉ nằm trong RAM
     for (const p of this.pending) {
       if (p.left > 0) {
