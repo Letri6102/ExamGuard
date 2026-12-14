@@ -59,8 +59,9 @@ def create_app(settings: Settings | None = None, bus=None) -> FastAPI:
                  scorer.name + ("" if getattr(scorer, "validated", True) else " (CHƯA KIỂM ĐỊNH)"),
                  app.state.pipeline.detector is not None, s.facereg_url or "TẮT (chế độ thử)")
         if s.dev_quick_login:
-            log.warning("CHẾ ĐỘ THỬ: /api/auth/dev-login đang MỞ — ai cũng vào được phiên thi mà không cần mã dự "
-                        "thi. Tắt bằng cách bỏ DEV_QUICK_LOGIN khỏi môi trường.")
+            log.warning("CHẾ ĐỘ THỬ: dev-login/dev-staff-login đang MỞ — ai cũng vào được phiên thi, dashboard "
+                        "giám thị và trang quản trị mà KHÔNG cần mã dự thi hay mật khẩu. Cờ này bật mặc định; "
+                        "chạy thi thật phải đặt DEV_QUICK_LOGIN=0.")
         yield
         await app.state.pipeline.stop()
         await app.state.facereg.close()

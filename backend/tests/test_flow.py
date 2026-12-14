@@ -152,9 +152,65 @@ def test_full_flow(client):
     ev = c.get(f"/api/proctor/flags/{flag['id']}/evidence/{flag['evidence'][0]}", headers=H)
     assert ev.status_code == 200 and ev.headers["content-type"] == "image/jpeg"
     assert c.get(f"/api/proctor/flags/{flag['id']}/evidence/..%2F..%2Fx.jpg", headers=H).status_code == 404
+    # --- video đoạn vi phạm: MÁY THÍ SINH ghi rồi tải lên; server chỉ nhận, lưu, phục vụ lại
+    up = c.post("/api/exam/clip", files={"file": ("clip.webm", b"\x1a\x45\xdf\xa3fake-webm", "video/webm")},
+                data={"t": "12.5", "why": "PHONE", "cid": "w6-1", "part": "0"}, headers=CH)
+    assert up.status_code == 200, up.text
+    clip_name = up.json()["name"]
+    # sự kiện trình duyệt (rời tab, thoát toàn màn hình...) KHÔNG được kèm video: camera không thấy gì thêm
+    bad = c.post("/api/exam/clip", files={"file": ("clip.webm", b"webm-gia", "video/webm")},
+                 data={"t": "13", "why": "TAB_AWAY", "cid": "w6-2", "part": "0"}, headers=CH)
+    assert bad.status_code == 400, "rời tab thì không được ghi video"
+
+    clips = c.get(f"/api/proctor/attempts/{row['id']}/clips", headers=H).json()
+    assert [x["file"] for x in clips] == [clip_name] and clips[0]["why"] == "PHONE"
+    vid = c.get(f"/api/proctor/attempts/{row['id']}/clips/{clip_name}", headers=H)
+    assert vid.status_code == 200 and vid.headers["content-type"] == "video/webm"
+    assert c.get(f"/api/proctor/attempts/{row['id']}/clips/khong-co.webm", headers=H).status_code == 404
+    assert any(a["action"] == "view_clip" for a in c.get("/api/admin/audit", headers=H).json())
+
+    # --- kho bằng chứng theo kỳ thi: thí sinh này phải có mặt, kèm số lần từng mã cảnh báo
+    arch = c.get(f"/api/proctor/exams/{exam_id}/evidence", headers=H).json()
+    me = next(r for r in arch if r["id"] == row["id"])
+    assert me["frames"] == len(flag["evidence"]) and me["flags"] and me["warning_total"] >= 0
+
+    # --- tải .zip: có đủ khung, có manifest và ghi chú, không lộ họ tên
+    import zipfile
+
+    z = c.get(f"/api/proctor/attempts/{row['id']}/evidence.zip", headers=H)
+    assert z.status_code == 200 and z.headers["content-type"] == "application/zip"
+    assert ".zip" in z.headers["content-disposition"]
+    zf = zipfile.ZipFile(io.BytesIO(z.content))
+    assert zf.testzip() is None
+    man = json.loads(zf.read("manifest.json"))
+    assert man["stats"]["frames"] == len(flag["evidence"]) and man["stats"]["missing"] == 0
+    assert man["attempts"][0]["candidate_code"] == "SV1" and "Nguyễn" not in zf.read("manifest.json").decode()
+    note = zf.read("DOC_TRUOC_KHI_DUNG.txt").decode("utf-8")
+    assert "pixel\r\n   hóa ngay trên máy thí sinh" in note and "KHÔNG làm mờ mặt" in note
+    assert "Âm thanh KHÔNG BAO GIỜ rời khỏi máy" in note
+    assert sum(1 for n in zf.namelist() if n.endswith(".jpg")) == len(flag["evidence"])
+    assert any(n.endswith(".webm") for n in zf.namelist()), "gói phải có cả video đoạn vi phạm"
+    assert man["stats"]["clips"] == 1 and man["attempts"][0]["clips"][0]["why"] == "PHONE"
+    assert c.get(f"/api/proctor/flags/{flag['id']}/evidence.zip", headers=H).status_code == 200
+    assert c.get(f"/api/proctor/exams/{exam_id}/evidence.zip", headers=H).status_code == 200
+    assert any(a["action"] == "export_evidence" for a in c.get("/api/admin/audit", headers=H).json())
+
     c.post(f"/api/proctor/flags/{flag['id']}/review", json={"status": "confirmed", "note": "đã xem"}, headers=H)
     audit = c.get("/api/admin/audit", headers=H).json()
     assert any(a["action"] == "view_evidence" for a in audit)
+    # --- dọn dữ liệu: xem trước KHÔNG được xóa gì; xóa thật mới xóa, và phải vào nhật ký
+    usage = c.get("/api/admin/maintenance/evidence-usage", headers=H).json()
+    assert usage["total_files"] > 0 and usage["exams"]
+    dry = c.post("/api/admin/maintenance/purge-evidence", json={"days": 0, "dry_run": True}, headers=H).json()
+    assert dry["files"] > 0 and dry["deleted"] == 0, "xem truoc khong duoc xoa"
+    assert c.get("/api/admin/maintenance/evidence-usage", headers=H).json()["total_files"] == usage["total_files"]
+    old_only = c.post("/api/admin/maintenance/purge-evidence", json={"days": 3650, "dry_run": False}, headers=H).json()
+    assert old_only["deleted"] == 0, "file moi khong duoc dinh vao han luu 10 nam"
+    gone = c.post("/api/admin/maintenance/purge-evidence", json={"days": 0, "dry_run": False}, headers=H).json()
+    assert gone["deleted"] == dry["files"] and gone["clips"] >= 1
+    assert c.get("/api/admin/maintenance/evidence-usage", headers=H).json()["total_files"] == 0
+    assert any(a["action"] == "purge_evidence" for a in c.get("/api/admin/audit", headers=H).json())
+
     csv_text = c.get(f"/api/proctor/exams/{exam_id}/export.csv", headers=H).text
     lines = csv_text.strip().splitlines()
     header = lines[0].split(",")

@@ -111,6 +111,12 @@ frontend/src/monitor/*  ──1 WebSocket──▶  routers/exam.py (ws_router) 
 Những bất biến đã mã hóa trong pipeline, đừng vô tình phá:
 - Cửa sổ gửi bù sau khi mất mạng (`t_index <= last_t_index`) **được lưu nhưng không làm đổi** risk hiện tại.
 - Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ.
+- **Đoạn bằng chứng ±10 giây** (`monitor.ts::clip`): máy thí sinh luôn giữ một vòng đệm 10 giây khung đã mờ mặt
+  **trong RAM, không gửi đi**; có sự kiện mới gửi cả phần trước đó + 3 khung dày 400 ms + 10 giây sau, cùng một
+  `cid`. Nhờ vòng đệm này mà cả sự kiện do **server** phát hiện (điện thoại, màn hình phụ — máy thí sinh không tự
+  thấy) vẫn có phần *trước* lúc phát hiện: server gửi `{"type":"clip"}` qua `CandidateHub` để xin. Hệ quả trong
+  `_save_evidence`: **không** được xoá sạch `st.burst` sau mỗi lần ghi (phần sau còn đang tới) và **không** được
+  cắt theo thời điểm nhận (phần trước có `t_rel` sớm hơn tới 10 giây) — hai chỗ này trước đây làm ngược lại.
 - Dashboard chỉ nhận đẩy khi risk đổi ≥ 2 điểm hoặc sau 10 giây — đừng đổi thành đẩy mọi cửa sổ.
 - Hàng đợi khung có 2 mức ưu tiên: chùm sự kiện (`high`) luôn giữ, khung mẫu (`low`) bị bỏ khi quá tải.
 
@@ -125,10 +131,13 @@ có mô hình cũng không bao giờ thấp hơn.
 `feature_schema.json`. Đây là cổng chặn có chủ ý: chỉ mô hình đã chứng minh hơn luật trên OEP (notebook 03) mới được
 chạy thật. Nạp thất bại → tự quay về `RuleScorer` (xem `load_scorer`), server vẫn chạy.
 
-Chế độ thử (`config.py`, TẮT mặc định, không bật trên máy thi thật): `FUSION_ALLOW_UNVALIDATED=1` cho nạp mô hình thiếu
-`deploy_ok` (khi đó `model_cut` lấy từ `FUSION_MODEL_CUT` nếu metadata không có, nên điểm không có thang chuẩn; kiểm tra
-số chiều và metadata `features` vẫn không nới); `DEV_QUICK_LOGIN=1` mở `POST /api/auth/dev-login` để vào thẳng phiên thi
-không cần mã dự thi.
+**Hai cửa sau đang BẬT MẶC ĐỊNH trong nhánh phát triển này**, để chạy `uvicorn` trần là thử được ngay:
+`DEV_QUICK_LOGIN` mở `/api/auth/dev-login` + `/api/auth/dev-staff-login` (vào thẳng phiên thi, dashboard giám thị,
+trang quản trị — **không cần mã dự thi hay mật khẩu**) và hiện lối tắt ở trang chủ; `FUSION_ALLOW_UNVALIDATED` cho
+nạp `fusion_gru.onnx` thiếu `deploy_ok=1`, lúc đó `model_cut` lấy từ `FUSION_MODEL_CUT` (mặc định 0,5) chứ không
+phải từ notebook 03, nên **điểm rủi ro không có thang chuẩn**. Server cảnh báo cả hai ở dòng khởi động và ghi
+`AuditLog` mỗi lần dùng. **Trước khi chạy thi thật: `DEV_QUICK_LOGIN=0 FUSION_ALLOW_UNVALIDATED=0`.** Kiểm tra chiều
+và thứ tự đặc trưng thì không nới được — đó là tính đúng đắn, không phải chính sách.
 
 Điểm phiên: `risk_t = max(0.9 * risk_{t-1}, 100 * window_score)`. Gắn cờ khi `risk >= tier_thresholds[device_tier]`
 (`TIER_THRESHOLDS=low:70,mid:60,high:60`) — ngưỡng theo hạng máy để công bằng giữa thiết bị yếu/mạnh. Cờ đóng lại khi
@@ -213,8 +222,19 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
 
 ## Nguyên tắc thiết kế không được vi phạm
 
-- **Dữ liệu thô không rời máy thí sinh.** Rời máy chỉ có: 54 số/2 giây, JPEG 320px đã **pixel hóa mặt ngay trên máy**,
-  ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm). Không gửi video, âm thanh, hay nội dung phím.
+- **Dữ liệu thô không rời máy thí sinh — trừ đoạn vi phạm.** Luồng chạy liên tục vẫn chỉ có: 54 số/2 giây, JPEG
+  320px đã **pixel hóa mặt ngay trên máy**, ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm).
+  **Ngoại lệ có chủ đích:** khi phát hiện dấu hiệu bất thường, máy thí sinh gửi thêm một đoạn **video ~±10 giây,
+  KHÔNG làm mờ mặt** (`monitor/videoclip.ts` → `POST /api/exam/clip`, bật/tắt bằng `EVIDENCE_VIDEO`). Lý do:
+  khung 320px mặt pixel hóa 6×8 **không đủ để giám thị kết luận** đúng người hay đúng hành vi, mà kết luận lại là
+  việc của giám thị — bằng chứng không xem được thì không phải bằng chứng. Đánh đổi: đoạn đó là **dữ liệu sinh
+  trắc học**, nên (a) chỉ sinh ra khi có sự kiện, không quay cả buổi, (b) mỗi lần xem/tải ghi `AuditLog`,
+  (c) trang đăng nhập thí sinh phải nói rõ điều này — đừng sửa câu đó thành "video không được gửi đi". **Âm thanh
+  vẫn không bao giờ rời máy**, kể cả trong video (chỉ ghi track hình).
+- **Việc ghi video nằm ở máy thí sinh, không phải server.** Server không nhận luồng camera nào cả, nên không có
+  cách nào tự quay; nó chỉ nhận, lưu và phục vụ lại. Vì vậy chi phí tính theo **số vi phạm**, không theo thời
+  lượng bài thi. `videoclip.ts` cắt thành đoạn 5 giây độc lập thay vì ghép một file — mảnh WebM sau không tự phát
+  được, ghép ẩu ra video vỡ hình, thứ tệ nhất cho một bằng chứng.
 - **Nhịp gõ được bảo vệ trước khi gửi**: chuẩn hóa theo 60 giây đầu + lượng tử hóa + nhiễu Laplace
   (`privatize`, `PRIVATE_KEYSTROKE_FEATURES`); đường cong privacy–utility ở notebook 04.
 - **Hệ thống chỉ hỗ trợ — giám thị kết luận.** Không có thao tác nào tự khóa bài, kể cả khi risk tối đa. Mất mạng chỉ

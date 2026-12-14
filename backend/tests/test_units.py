@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import time
 
 import numpy as np
 import onnx
@@ -245,6 +246,119 @@ def test_yolo_summary(tmp_path):
     assert res[1] is None
     assert res[0]["obj_phone"] == pytest.approx(0.66) and res[0]["obj_person_extra"] == pytest.approx(0.7)
     assert res[0]["obj_book"] == 0.0 and "obj_headphone" not in res[0]
+
+
+def _pipeline_for_evidence(tmp_path):
+    """Pipeline thật nhưng không chạy worker: chỉ dùng để gọi `_save_evidence`."""
+    from app.services.bus import InMemoryBus
+    from app.services.pipeline import Pipeline
+
+    s = load_settings()
+    s.evidence_frames = "flagged"
+    s.data_dir = tmp_path
+    s.evidence_dir.mkdir(parents=True, exist_ok=True)
+    return Pipeline(s, InMemoryBus(100), None)
+
+
+def test_evidence_clip_keeps_before_and_after(tmp_path, monkeypatch):
+    """Đoạn ±10 giây: giữ cả phần TRƯỚC sự kiện, xếp theo thời gian, và phần sau tới muộn vẫn vào được."""
+    from app.services.pipeline import AttemptState, Pipeline
+
+    p = _pipeline_for_evidence(tmp_path)
+    monkeypatch.setattr(p.s, "evidence_frames", "flagged", raising=False)
+    st = AttemptState(attempt_id=7, exam_id=1, tier="mid", threshold=60.0)
+    now = time.time()
+    # sự kiện ở giây 100; phần trước 90..100, phần sau 100..110 — gửi lộn xộn như thực tế
+    for t_rel in (100.4, 92.0, 100.0, 96.5, 90.0, 100.8):
+        st.burst.append((now, t_rel, b"\xff\xd8jpeg" + str(t_rel).encode(), "w50-1"))
+    names = p._save_evidence(st, flag_id=3)
+
+    assert len(names) == 6, names
+    # phần TRƯỚC sự kiện phải còn (bản cũ cắt theo 20 giây nhận-được nên vẫn có, nhưng thứ tự thì không)
+    assert names == sorted(names), "tên file phải sắp xếp ra đúng thứ tự thời gian"
+    assert "00090.00" in names[0] and "00100.80" in names[-1]
+    from app.services.pipeline import evidence_folder
+
+    folder = evidence_folder(p.s, 1, 7)
+    assert {f.name for f in folder.glob("*.jpg")} == set(names)
+
+    # phần SAU tới muộn, khi cờ vẫn mở: đệm KHÔNG bị xoá sạch nên lần ghi sau không mất khung cũ,
+    # nhưng khung đã ghi rồi thì không ghi lại.
+    st.flag_evidence = list(names)
+    st.burst.append((now, 104.0, b"\xff\xd8sau", "w50-1"))
+    more = p._save_evidence(st, flag_id=3)
+    assert len(more) == 1 and "00104.00" in more[0]
+
+
+def test_evidence_drops_frames_older_than_keep_window(tmp_path):
+    """Khung đệm quá cũ (phiên trước, sự kiện khác) không được lẫn vào cờ mới."""
+    from app.services.pipeline import AttemptState, EVIDENCE_KEEP_S
+
+    p = _pipeline_for_evidence(tmp_path)
+    st = AttemptState(attempt_id=8, exam_id=1, tier="mid", threshold=60.0)
+    now = time.time()
+    st.burst.append((now - EVIDENCE_KEEP_S - 10, 10.0, b"\xff\xd8cu", "old"))
+    st.burst.append((now, 50.0, b"\xff\xd8moi", "new"))
+    names = p._save_evidence(st, flag_id=1)
+    assert len(names) == 1 and "cnew" in names[0]
+    assert len(st.burst) == 1, "khung quá cũ phải bị loại khỏi đệm"
+
+
+def test_forget_writes_pending_evidence_before_dropping_state(tmp_path):
+    """Nộp bài: khung còn trong đệm phải xuống đĩa và vào `evidence_json`, không biến mất theo trạng thái."""
+    import json as _json
+
+    from app import db as dbmod
+    from app.models import Attempt, Candidate, Exam, Flag, Registration
+    from app.services.pipeline import AttemptState
+
+    p = _pipeline_for_evidence(tmp_path)
+    dbmod.init_engine(f"sqlite:///{tmp_path / 'ev.db'}")
+    dbmod.create_all()
+    with dbmod.SessionLocal() as db:
+        ex = Exam(code="EV1", title="x", duration_minutes=10, status="open")
+        c = Candidate(code="C1", full_name="x")
+        db.add_all([ex, c])
+        db.flush()
+        reg = Registration(exam_id=ex.id, candidate_id=c.id, access_code="AAAAAA")
+        db.add(reg)
+        db.flush()
+        att = Attempt(registration_id=reg.id, pseudonym="P1", watermark="W1")
+        db.add(att)
+        db.flush()
+        f = Flag(attempt_id=att.id, start_t=10.0, end_t=12.0, score=70.0, evidence_json='["cu.jpg"]')
+        db.add(f)
+        db.commit()
+        attempt_id, flag_id = att.id, f.id
+
+    st = AttemptState(attempt_id=attempt_id, exam_id=1, tier="mid", threshold=60.0)
+    st.open_flag = flag_id
+    st.burst.append((time.time(), 18.0, b"\xff\xd8con-trong-dem", "w9-1"))
+    p.states[attempt_id] = st
+
+    p.forget(attempt_id)
+
+    assert attempt_id not in p.states
+    with dbmod.SessionLocal() as db:
+        names = _json.loads(db.get(Flag, flag_id).evidence_json)
+    assert names[0] == "cu.jpg" and len(names) == 2, names
+    from app.services.pipeline import evidence_folder
+
+    assert (evidence_folder(p.s, 1, attempt_id) / names[1]).exists()
+
+
+def test_server_detection_asks_client_for_a_clip():
+    """Server thấy điện thoại -> vừa cảnh báo vừa xin máy thí sinh gửi đoạn bằng chứng."""
+    from app.services.bus import InMemoryBus
+    from app.services.pipeline import AttemptState, Pipeline
+
+    s = load_settings()
+    p = Pipeline(s, InMemoryBus(100), None)
+    st = AttemptState(attempt_id=9, exam_id=1, tier="mid", threshold=60.0)
+    msgs = p._server_warnings(st, [{"code": "PHONE", "label": "x"}], [], time.time())
+    kinds = [m[1]["type"] for m in msgs]
+    assert "warning" in kinds and "clip" in kinds
+    assert next(m[1]["why"] for m in msgs if m[1]["type"] == "clip") == "PHONE"
 
 
 def test_schema_contract():

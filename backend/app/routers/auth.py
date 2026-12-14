@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Attempt, Candidate, Exam, Registration, User
-from ..security import audit, current_user, make_token, random_code, verify_password
+from ..security import audit, current_user, hash_password, make_token, random_code, verify_password
 
 log = logging.getLogger("examguard.auth")
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -53,6 +53,40 @@ def new_attempt(db: Session, reg: Registration) -> Attempt:
             db.commit()
             return att
     raise HTTPException(500, "Không tạo được mã phiên.")
+
+
+@router.get("/dev-status")
+def dev_status(request: Request):
+    """Trang chủ hỏi ô này để biết có hiện lối tắt chế độ thử không."""
+    return {"quick_login": bool(request.app.state.settings.dev_quick_login)}
+
+
+class DevStaffLoginIn(BaseModel):
+    role: str = Field("proctor", max_length=16)
+
+
+@router.post("/dev-staff-login")
+def dev_staff_login(body: DevStaffLoginIn, request: Request, db: Session = Depends(get_db)):
+    """CHỈ để thử nhanh: cấp token giám thị/quản trị mà KHÔNG cần mật khẩu. Sống khi DEV_QUICK_LOGIN=1."""
+    s = request.app.state.settings
+    if not s.dev_quick_login:
+        raise HTTPException(404, "Không tìm thấy.")
+    role = body.role.strip().lower()
+    if role not in ("proctor", "admin"):
+        raise HTTPException(400, "role phải là 'proctor' hoặc 'admin'.")
+    user = db.scalars(select(User).where(User.role == role).order_by(User.id)).first()
+    if user is None:
+        # Chưa có tài khoản vai trò này: tạo một cái cho chế độ thử. Mật khẩu ngẫu nhiên và KHÔNG in ra —
+        # tài khoản này chỉ vào được qua chính cửa sau này, nên tắt cờ là nó thành vô dụng chứ không thành lỗ hổng.
+        user = User(username=f"dev_{role}", password_hash=hash_password(secrets.token_urlsafe(32)),
+                    role=role, full_name=f"{role} (chế độ thử)")
+        db.add(user)
+        db.commit()
+        log.warning("CHẾ ĐỘ THỬ: đã tạo tài khoản %s vai trò %s", user.username, role)
+    log.warning("CHẾ ĐỘ THỬ: dev-staff-login cấp token %s cho '%s' — không kiểm tra mật khẩu", role, user.username)
+    audit(db, request, user, "dev_staff_login", role)
+    return {"token": make_token(s.secret_key, str(user.id), user.role, 12 * 3600),
+            "user": {"id": user.id, "username": user.username, "role": user.role, "full_name": user.full_name}}
 
 
 class DevLoginIn(BaseModel):

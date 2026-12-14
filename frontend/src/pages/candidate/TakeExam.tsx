@@ -123,7 +123,8 @@ export default function TakeExam() {
       const m = new ExamMonitor({
         token: auth.token("candidate"), attemptId: info?.attempt?.id ?? st.attempt.id, stream, video: video.current!,
         tracker: tr, answerFeatures: () => answerFeaturesRef.current(), questionArea: () => qArea.current,
-        reverify: st.reverify, lowTier: st.attempt.device_tier === "low", onStatus: setMon,
+        reverify: st.reverify, lowTier: st.attempt.device_tier === "low", videoEvidence: !!st.video_evidence,
+        onStatus: setMon,
         onWarning,
         warnings: {
           enabled: st.warnings?.enabled ?? true, cooldown: st.warnings?.cooldown ?? 30,

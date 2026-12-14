@@ -63,6 +63,11 @@ class Settings:
     tier_thresholds: dict[str, float]
     review_sample_rate: float       # tỉ lệ phiên KHÔNG bị gắn cờ được đưa vào mẫu rà soát ngẫu nhiên
     evidence_frames: str            # none | flagged: giữ khung mờ mặt của chùm sự kiện khi có cờ
+    # Video đoạn vi phạm. "off" = không nhận; "flagged" = máy thí sinh gửi khi có sự kiện.
+    # KHÁC khung JPEG ở một điểm quan trọng: video KHÔNG làm mờ mặt — xem ghi chú ở CLAUDE.md.
+    evidence_video: str
+    clip_max_bytes: int             # mỗi đoạn tối đa bao nhiêu byte
+    clips_per_attempt: int          # trần số đoạn một phiên, để một phiên hỏng không ăn hết đĩa
     evidence_retention_days: int
     reverify_min_seconds: int
     reverify_max_seconds: int
@@ -72,7 +77,8 @@ class Settings:
     warn_on_flag: bool
     warning_cooldown_seconds: int
 
-    # Chế độ thử — TẮT mặc định, ĐỪNG bật trên máy chạy thi thật
+    # Chế độ thử — hiện BẬT mặc định cho tiện phát triển. Trước khi chạy thi thật phải đặt
+    # DEV_QUICK_LOGIN=0 và FUSION_ALLOW_UNVALIDATED=0 (hoặc revert commit bật chúng).
     dev_quick_login: bool           # mở POST /api/auth/dev-login: vào thẳng phiên thi, không cần mã dự thi
     fusion_allow_unvalidated: bool  # nạp fusion_gru.onnx dù THIẾU deploy_ok=1 (notebook 03 chưa chứng minh hơn luật)
     fusion_model_cut: float         # ngưỡng hiệu chỉnh thay thế khi metadata không có model_cut
@@ -148,14 +154,17 @@ def load_settings() -> Settings:
         tier_thresholds=tiers,
         review_sample_rate=_env("REVIEW_SAMPLE_RATE", 0.05, float),
         evidence_frames=_env("EVIDENCE_FRAMES", "flagged"),
+        evidence_video=_env("EVIDENCE_VIDEO", "flagged"),
+        clip_max_bytes=_env("CLIP_MAX_BYTES", 8 * 1024 * 1024, int),
+        clips_per_attempt=_env("CLIPS_PER_ATTEMPT", 60, int),
         evidence_retention_days=_env("EVIDENCE_RETENTION_DAYS", 30, int),
         reverify_min_seconds=_env("REVERIFY_MIN_SECONDS", 60, int),
         reverify_max_seconds=_env("REVERIFY_MAX_SECONDS", 180, int),
         candidate_warnings=_env("CANDIDATE_WARNINGS", True, bool),
         warn_on_flag=_env("WARN_ON_FLAG", True, bool),
         warning_cooldown_seconds=_env("WARNING_COOLDOWN_SECONDS", 30, int),
-        dev_quick_login=_env("DEV_QUICK_LOGIN", False, bool),
-        fusion_allow_unvalidated=_env("FUSION_ALLOW_UNVALIDATED", False, bool),
+        dev_quick_login=_env("DEV_QUICK_LOGIN", True, bool),
+        fusion_allow_unvalidated=_env("FUSION_ALLOW_UNVALIDATED", True, bool),
         fusion_model_cut=_env("FUSION_MODEL_CUT", 0.5, float),
         schema=json.loads(SCHEMA_PATH.read_text(encoding="utf-8")),
     )

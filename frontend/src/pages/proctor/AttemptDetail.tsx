@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, apiBlob, fmtSec, fmtTime } from "../../api";
+import { api, fmtSec, fmtTime } from "../../api";
+import { Evidence } from "../../components/Evidence";
 import RiskTimeline from "../../components/RiskTimeline";
 import { Card, Err, RiskBar, STATUS_VI, StaffHeader, useLoad, useStaff } from "../../components/ui";
 import { WARNINGS, type WarningCode } from "../../monitor/warnings";
@@ -62,21 +63,6 @@ function SendWarning({ attemptId, active, onSent }: { attemptId: number; active:
       )}
     </Card>
   );
-}
-
-function Evidence({ flagId, names }: { flagId: number; names: string[] }) {
-  const [urls, setUrls] = useState<string[]>([]);
-  const [show, setShow] = useState(false);
-  useEffect(() => {
-    if (!show) return;
-    let alive = true;
-    Promise.all(names.map((n) => apiBlob(`/api/proctor/flags/${flagId}/evidence/${encodeURIComponent(n)}`).then(URL.createObjectURL).catch(() => "")))
-      .then((u) => alive && setUrls(u.filter(Boolean)));
-    return () => { alive = false; };
-  }, [show, flagId, names]);
-  if (!names.length) return <span className="muted">Không giữ khung bằng chứng.</span>;
-  if (!show) return <button className="secondary" onClick={() => setShow(true)}>Xem {names.length} khung (mặt đã làm mờ, có ghi nhật ký)</button>;
-  return <div className="evidence">{urls.map((u, i) => <a key={i} href={u} target="_blank" rel="noreferrer"><img src={u} alt={`Khung bằng chứng ${i + 1}`} /></a>)}</div>;
 }
 
 function WindowInspector({ attemptId, t, names }: { attemptId: number; t: number; names: string[] }) {
@@ -145,7 +131,7 @@ export default function AttemptDetail() {
                     <span className={`badge shrink ${f.status === "confirmed" ? "bad" : f.status === "dismissed" ? "" : "warn"}`}>{STATUS_VI[f.status]}</span>
                   </div>
                   <ul>{f.reasons.map(([label, n]: [string, number]) => <li key={label}>{label} <span className="muted">×{n}</span></li>)}</ul>
-                  <Evidence flagId={f.id} names={f.evidence} />
+                  <Evidence flagId={f.id} names={f.evidence} startT={f.start_t} />
                   <div className="row" style={{ marginTop: 8 }}>
                     <input placeholder="Ghi chú của giám thị" value={notes[f.id] ?? f.note ?? ""} onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })} />
                     <button className="danger shrink" onClick={() => review(f.id, "confirmed")}>Xác nhận gian lận</button>

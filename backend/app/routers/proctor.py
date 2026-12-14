@@ -4,7 +4,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 import time
+import zipfile
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -18,7 +20,7 @@ from ..models import (
     Attempt, Candidate, Exam, FeatureWindow, Flag, IdentityCheck, Registration, SessionEvent, SessionReview, User,
 )
 from ..security import audit, decode_token, require_staff
-from ..services.pipeline import evidence_path
+from ..services.pipeline import clip_dir, clip_path, evidence_path
 
 router = APIRouter(prefix="/api/proctor", tags=["proctor"])
 
@@ -153,13 +155,265 @@ def evidence(flag_id: int, name: str, request: Request, user: User = Depends(req
     if not f or name not in json.loads(f.evidence_json):
         raise HTTPException(404, "Không có bằng chứng.")
     try:
-        p = evidence_path(request.app.state.settings, f.attempt_id, name)
+        exam_id = db.scalar(select(Registration.exam_id).join(Attempt, Attempt.registration_id == Registration.id)
+                            .where(Attempt.id == f.attempt_id))
+        p = evidence_path(request.app.state.settings, f.attempt_id, name, exam_id)
     except ValueError as e:
         raise HTTPException(400, "Tên file không hợp lệ.") from e
     if not p.exists():
         raise HTTPException(410, "Bằng chứng đã bị xóa theo thời hạn lưu.")
     audit(db, request, user, "view_evidence", f"flag:{flag_id}", name)  # mọi lần xem bằng chứng đều được ghi
     return Response(p.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/exams/{exam_id}/evidence")
+def exam_evidence(exam_id: int, _: User = Depends(require_staff), db: Session = Depends(get_db)):
+    """Kho bằng chứng của một kỳ thi: mỗi thí sinh một dòng, kèm SỐ LẦN từng mã cảnh báo.
+
+    Không xếp hạng "mức nghiêm trọng" ở đây: bảng mức (`severity`) đã nằm trong `frontend/src/monitor/warnings.ts`
+    và chỉ nên có một bản. Phía này trả đếm thô theo mã; giao diện gộp theo mức và sắp xếp.
+    """
+    counts: dict[int, dict[str, int]] = {}
+    rows_ev = db.execute(
+        select(SessionEvent.attempt_id, SessionEvent.detail_json)
+        .join(Attempt, Attempt.id == SessionEvent.attempt_id)
+        .join(Registration, Registration.id == Attempt.registration_id)
+        .where(Registration.exam_id == exam_id, SessionEvent.kind == "warning")).all()
+    for attempt_id, detail in rows_ev:
+        try:
+            code = str(json.loads(detail or "{}").get("code") or "")[:32]
+        except ValueError:
+            continue
+        if code:
+            counts.setdefault(attempt_id, {})
+            counts[attempt_id][code] = counts[attempt_id].get(code, 0) + 1
+
+    flags: dict[int, list[dict]] = {}
+    for f in db.scalars(select(Flag).join(Attempt, Attempt.id == Flag.attempt_id)
+                        .join(Registration, Registration.id == Attempt.registration_id)
+                        .where(Registration.exam_id == exam_id).order_by(Flag.start_t)):
+        try:
+            names = json.loads(f.evidence_json or "[]")
+        except ValueError:
+            names = []
+        flags.setdefault(f.attempt_id, []).append(
+            {"id": f.id, "start_t": f.start_t, "end_t": f.end_t, "score": f.score, "status": f.status,
+             "reasons": json.loads(f.reasons_json or "[]"), "evidence": names})
+
+    out = []
+    for a, c in _attempt_rows(db, exam_id):
+        fl = flags.get(a.id, [])
+        w = counts.get(a.id, {})
+        out.append({"id": a.id, "pseudonym": a.pseudonym, "candidate_code": c.code, "full_name": c.full_name,
+                    "status": a.status, "peak": a.risk_peak, "tier": a.device_tier,
+                    "warnings": w, "warning_total": sum(w.values()),
+                    "flags": fl, "frames": sum(len(f["evidence"]) for f in fl),
+                    "clips": _clips_of(db, a.id)})
+    out.sort(key=lambda r: (-r["frames"], -r["warning_total"], -r["peak"]))
+    return out
+
+
+ZIP_MAX_BYTES = 400 * 1024 * 1024   # chặn một cú bấm kéo cả ổ đĩa vào RAM
+
+
+def _safe(part: str) -> str:
+    """Một thành phần đường dẫn an toàn trong zip (không dấu, không ký tự lạ)."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", part)[:60] or "x"
+
+
+def _zip_evidence(db: Session, settings, exam: Exam | None, items: list[tuple]) -> tuple[bytes, dict]:
+    """Đóng gói khung bằng chứng. `items` = [(attempt, candidate, exam_id, [flag, ...]), ...].
+
+    Kèm `manifest.json` và một ghi chú đọc được: thiếu ngữ cảnh thì tập ảnh rời rạc không dùng làm bằng chứng được.
+    Manifest dùng **số báo danh + mã giả danh**, không ghi họ tên — file zip có thể đi ra ngoài hệ thống.
+    """
+    buf = io.BytesIO()
+    total = 0
+    stats = {"frames": 0, "missing": 0, "flags": 0, "truncated": False}
+    man: dict = {"exam": exam.code if exam else None, "exam_title": exam.title if exam else None,
+                 "exported_at": time.time(), "attempts": []}
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:   # JPEG nén sẵn rồi, nén lại chỉ tốn thời gian
+        for att, cand, exam_id, flags in items:
+            base = f"{_safe(exam.code) if exam else 'ky_thi'}/{_safe(cand.code)}_phien{att.id}"
+            a_man = {"attempt_id": att.id, "candidate_code": cand.code, "pseudonym": att.pseudonym,
+                     "device_tier": att.device_tier, "risk_peak": att.risk_peak, "status": att.status, "flags": []}
+            for f in flags:
+                try:
+                    names = json.loads(f.evidence_json or "[]")
+                except ValueError:
+                    names = []
+                stats["flags"] += 1
+                folder = f"{base}/co{f.id}_{f.start_t:.0f}s-{f.end_t:.0f}s"
+                frames = []
+                for n in names:
+                    try:
+                        p = evidence_path(settings, att.id, n, exam_id)
+                    except ValueError:
+                        continue
+                    if not p.exists():
+                        stats["missing"] += 1
+                        continue
+                    data = p.read_bytes()
+                    if total + len(data) > ZIP_MAX_BYTES:
+                        stats["truncated"] = True
+                        break
+                    total += len(data)
+                    stats["frames"] += 1
+                    z.writestr(f"{folder}/{n}", data)
+                    frames.append(n)
+                a_man["flags"].append({"flag_id": f.id, "start_t": f.start_t, "end_t": f.end_t, "score": f.score,
+                                       "status": f.status, "reasons": json.loads(f.reasons_json or "[]"),
+                                       "folder": folder, "frames": frames})
+                if stats["truncated"]:
+                    break
+            clips = _clips_of(db, att.id)
+            a_man["clips"] = []
+            for c in clips:
+                try:
+                    cp = clip_path(settings, att.id, c["file"], exam_id)
+                except ValueError:
+                    continue
+                if not cp.exists():
+                    stats["missing"] += 1
+                    continue
+                data = cp.read_bytes()
+                if total + len(data) > ZIP_MAX_BYTES:
+                    stats["truncated"] = True
+                    break
+                total += len(data)
+                stats["clips"] = stats.get("clips", 0) + 1
+                z.writestr(f"{base}/video/{c['file']}", data)
+                a_man["clips"].append({**c, "path": f"{base}/video/{c['file']}"})
+            man["attempts"].append(a_man)
+            if stats["truncated"]:
+                break
+        man["stats"] = stats
+        z.writestr("manifest.json", json.dumps(man, ensure_ascii=False, indent=1))
+        z.writestr("DOC_TRUOC_KHI_DUNG.txt",
+                   "BẰNG CHỨNG GIÁM SÁT THI — ExamGuard\r\n"
+                   "\r\n"
+                   "Gói này có hai loại bằng chứng, ĐỌC KỸ vì chúng khác nhau:\r\n"
+                   "\r\n"
+                   "1) Thư mục co<mã cờ>/ — các file .jpg: khung ảnh RỜI, rộng 320 px, **khuôn mặt đã bị pixel\r\n"
+                   "   hóa ngay trên máy thí sinh**. Khoảng 1 khung/giây trong quãng ±10 giây quanh sự kiện.\r\n"
+                   "   Đây là thứ hệ thống thu liên tục, nên nó cố tình không nhận dạng được mặt.\r\n"
+                   "\r\n"
+                   "2) Thư mục video/ — các file .webm: đoạn video **KHÔNG làm mờ mặt**, chỉ có hình, KHÔNG có\r\n"
+                   "   tiếng. Máy thí sinh chỉ ghi và gửi khi hệ thống phát hiện dấu hiệu bất thường; ngoài\r\n"
+                   "   những lúc đó không có hình ảnh nào rời khỏi máy. Mỗi đoạn là một file tự phát được;\r\n"
+                   "   một vi phạm thường gồm vài phần nối tiếp (xem manifest.json để biết thứ tự).\r\n"
+                   "   Vì đoạn này nhận ra mặt người, hãy xử lý như dữ liệu cá nhân: chỉ chuyển cho người có\r\n"
+                   "   thẩm quyền, không đăng tải, và xóa khi hết nhu cầu.\r\n"
+                   "\r\n"
+                   "Âm thanh KHÔNG BAO GIỜ rời khỏi máy thí sinh, kể cả trong các đoạn video.\r\n"
+                   "\r\n"
+                   "Tên file: co<mã cờ>_c<mã đoạn>_<giây>.jpg — số giây tính từ lúc thí sinh BẮT ĐẦU làm bài,\r\n"
+                   "không phải giờ trong ngày. Thứ tự tên file chính là thứ tự thời gian.\r\n"
+                   "\r\n"
+                   "manifest.json có: số báo danh, mã giả danh phiên, khoảng thời gian từng cờ, điểm rủi ro và\r\n"
+                   "các lý do hệ thống đưa ra. Họ tên KHÔNG nằm trong gói này; tra số báo danh trong hệ thống.\r\n"
+                   "\r\n"
+                   "Điểm rủi ro là chỉ dấu để con người xem xét, KHÔNG phải kết luận gian lận. Hệ thống không\r\n"
+                   "tự khóa bài và không tự kết luận; giám thị là người quyết định.\r\n")
+    return buf.getvalue(), stats
+
+
+def _zip_response(data: bytes, filename: str) -> Response:
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/flags/{flag_id}/evidence.zip")
+def flag_evidence_zip(flag_id: int, request: Request, user: User = Depends(require_staff),
+                      db: Session = Depends(get_db)):
+    f = db.get(Flag, flag_id)
+    if not f:
+        raise HTTPException(404, "Không có cờ này.")
+    row = db.execute(select(Attempt, Candidate, Registration.exam_id, Exam)
+                     .join(Registration, Registration.id == Attempt.registration_id)
+                     .join(Candidate, Candidate.id == Registration.candidate_id)
+                     .join(Exam, Exam.id == Registration.exam_id)
+                     .where(Attempt.id == f.attempt_id)).first()
+    if not row:
+        raise HTTPException(404, "Không có phiên này.")
+    att, cand, exam_id, exam = row
+    data, stats = _zip_evidence(db, request.app.state.settings, exam, [(att, cand, exam_id, [f])])
+    audit(db, request, user, "export_evidence", f"flag:{flag_id}", json.dumps(stats))
+    return _zip_response(data, f"bangchung_{_safe(exam.code)}_{_safe(cand.code)}_co{flag_id}.zip")
+
+
+@router.get("/attempts/{attempt_id}/evidence.zip")
+def attempt_evidence_zip(attempt_id: int, request: Request, user: User = Depends(require_staff),
+                         db: Session = Depends(get_db)):
+    row = db.execute(select(Attempt, Candidate, Registration.exam_id, Exam)
+                     .join(Registration, Registration.id == Attempt.registration_id)
+                     .join(Candidate, Candidate.id == Registration.candidate_id)
+                     .join(Exam, Exam.id == Registration.exam_id)
+                     .where(Attempt.id == attempt_id)).first()
+    if not row:
+        raise HTTPException(404, "Không có phiên này.")
+    att, cand, exam_id, exam = row
+    flags = list(db.scalars(select(Flag).where(Flag.attempt_id == attempt_id).order_by(Flag.start_t)))
+    data, stats = _zip_evidence(db, request.app.state.settings, exam, [(att, cand, exam_id, flags)])
+    audit(db, request, user, "export_evidence", f"attempt:{attempt_id}", json.dumps(stats))
+    return _zip_response(data, f"bangchung_{_safe(exam.code)}_{_safe(cand.code)}.zip")
+
+
+@router.get("/exams/{exam_id}/evidence.zip")
+def exam_evidence_zip(exam_id: int, request: Request, user: User = Depends(require_staff),
+                      db: Session = Depends(get_db)):
+    """Cả kỳ thi. Gói có thể rất lớn: dừng ở ZIP_MAX_BYTES và ghi `truncated` vào manifest."""
+    exam = db.get(Exam, exam_id)
+    if not exam:
+        raise HTTPException(404, "Không có kỳ thi này.")
+    items = []
+    for a, c in _attempt_rows(db, exam_id):
+        flags = list(db.scalars(select(Flag).where(Flag.attempt_id == a.id).order_by(Flag.start_t)))
+        if flags:
+            items.append((a, c, exam_id, flags))
+    data, stats = _zip_evidence(db, request.app.state.settings, exam, items)
+    audit(db, request, user, "export_evidence", f"exam:{exam_id}", json.dumps(stats))
+    return _zip_response(data, f"bangchung_{_safe(exam.code)}_toan_ky.zip")
+
+
+def _clips_of(db: Session, attempt_id: int) -> list[dict]:
+    """Các đoạn video vi phạm của một phiên, theo thứ tự thời gian."""
+    out = []
+    for e in db.scalars(select(SessionEvent).where(SessionEvent.attempt_id == attempt_id,
+                                                   SessionEvent.kind == "clip_video").order_by(SessionEvent.t)):
+        try:
+            d = json.loads(e.detail_json or "{}")
+        except ValueError:
+            continue
+        if d.get("file"):
+            out.append({"file": d["file"], "t": d.get("t", e.t), "why": d.get("why", ""), "part": d.get("part", 0),
+                        "bytes": d.get("bytes", 0)})
+    out.sort(key=lambda c: (c["t"], c["part"]))
+    return out
+
+
+@router.get("/attempts/{attempt_id}/clips")
+def attempt_clips(attempt_id: int, _: User = Depends(require_staff), db: Session = Depends(get_db)):
+    return _clips_of(db, attempt_id)
+
+
+@router.get("/attempts/{attempt_id}/clips/{name}")
+def attempt_clip(attempt_id: int, name: str, request: Request, user: User = Depends(require_staff),
+                 db: Session = Depends(get_db)):
+    """Phát một đoạn video vi phạm. **Đoạn này không làm mờ mặt**, nên mỗi lần xem đều vào nhật ký."""
+    if not any(c["file"] == name for c in _clips_of(db, attempt_id)):
+        raise HTTPException(404, "Không có đoạn này.")
+    exam_id = db.scalar(select(Registration.exam_id).join(Attempt, Attempt.registration_id == Registration.id)
+                        .where(Attempt.id == attempt_id))
+    try:
+        p = clip_path(request.app.state.settings, attempt_id, name, exam_id)
+    except ValueError:
+        raise HTTPException(404, "Tên không hợp lệ.") from None
+    if not p.exists():
+        raise HTTPException(404, "Đoạn đã bị xóa (quá hạn lưu).")
+    audit(db, request, user, "view_clip", f"attempt:{attempt_id}", name)
+    media = "video/mp4" if name.endswith(".mp4") else "video/webm"
+    return Response(p.read_bytes(), media_type=media, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/exams/{exam_id}/review-queue")

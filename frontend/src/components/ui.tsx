@@ -24,6 +24,7 @@ export function StaffHeader() {
       <h1><Link to="/" className="home-link" title="Về trang chủ">ExamGuard</Link></h1>
       <nav>
         {link("/proctor", "Theo dõi")}
+        {link("/proctor/evidence", "Bằng chứng")}
         {link("/proctor/review", "Rà soát")}
         {link("/proctor/metrics", "Thống kê")}
         {link("/proctor/collusion", "Thông đồng")}

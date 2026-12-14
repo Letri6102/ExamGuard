@@ -36,8 +36,11 @@ export default function CandidateLogin() {
         {field("access_code", "Mã dự thi (trên giấy báo)")}
         <Err msg={err} />
         <p><button disabled={busy}>Tiếp tục</button></p>
-        <p className="muted">Bài thi dùng camera và micro trên máy bạn. Video và âm thanh <b>không</b> được gửi đi; máy chỉ gửi
-          các chỉ số tổng hợp, khung hình đã làm mờ khuôn mặt, và ảnh khuôn mặt định kỳ để xác thực danh tính (xóa sau khi xử lý).</p>
+        <p className="muted">Bài thi dùng camera và micro trên máy bạn. <b>Âm thanh không bao giờ được gửi đi</b>;
+          máy chỉ gửi các chỉ số tổng hợp, khung hình đã làm mờ khuôn mặt, và ảnh khuôn mặt định kỳ để xác thực
+          danh tính (xóa sau khi xử lý). Khi hệ thống phát hiện dấu hiệu bất thường, máy bạn gửi thêm một
+          <b> đoạn video ngắn (khoảng ±10 giây, không làm mờ mặt)</b> quanh thời điểm đó để giám thị xem xét.
+          Ngoài những lúc đó, không có hình ảnh nào rời khỏi máy bạn.</p>
       </form>
     </main>
   );
