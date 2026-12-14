@@ -25,7 +25,7 @@ python -m venv .venv ; .venv\Scripts\pip install -r requirements.txt -r requirem
 .venv\Scripts\python -m pytest -q
 ```
 ```powershell
-.venv\Scripts\python -m pytest -q backend/tests/test_units.py::test_schema_contract
+.venv\Scripts\python -m pytest -q tests/test_units.py::test_schema_contract
 ```
 
 Trên macOS/Linux đổi `.venv\Scripts\` thành `.venv/bin/`. Trên macOS có thể nhấn đúp `ExamGuard.command` (tự cài môi
@@ -124,6 +124,11 @@ có mô hình cũng không bao giờ thấp hơn.
 `FusionScorer.__init__` từ chối mô hình nếu thiếu `deploy_ok=1`, `model_cut ∈ (0,1)`, hoặc metadata `features` khác
 `feature_schema.json`. Đây là cổng chặn có chủ ý: chỉ mô hình đã chứng minh hơn luật trên OEP (notebook 03) mới được
 chạy thật. Nạp thất bại → tự quay về `RuleScorer` (xem `load_scorer`), server vẫn chạy.
+
+Chế độ thử (`config.py`, TẮT mặc định, không bật trên máy thi thật): `FUSION_ALLOW_UNVALIDATED=1` cho nạp mô hình thiếu
+`deploy_ok` (khi đó `model_cut` lấy từ `FUSION_MODEL_CUT` nếu metadata không có, nên điểm không có thang chuẩn; kiểm tra
+số chiều và metadata `features` vẫn không nới); `DEV_QUICK_LOGIN=1` mở `POST /api/auth/dev-login` để vào thẳng phiên thi
+không cần mã dự thi.
 
 Điểm phiên: `risk_t = max(0.9 * risk_{t-1}, 100 * window_score)`. Gắn cờ khi `risk >= tier_thresholds[device_tier]`
 (`TIER_THRESHOLDS=low:70,mid:60,high:60`) — ngưỡng theo hạng máy để công bằng giữa thiết bị yếu/mạnh. Cờ đóng lại khi
