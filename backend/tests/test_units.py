@@ -366,10 +366,16 @@ def test_server_detection_asks_client_for_a_clip():
     s = load_settings()
     p = Pipeline(s, InMemoryBus(100), None)
     st = AttemptState(attempt_id=9, exam_id=1, tier="mid", threshold=60.0)
-    msgs = p._server_warnings(st, [{"code": "PHONE", "label": "x"}], [], time.time())
+    now, phone = time.time(), [{"code": "PHONE", "label": "x"}]
+    msgs = p._server_warnings(st, phone, [], now) + p._clip_requests(st, phone, [], now)
     kinds = [m[1]["type"] for m in msgs]
     assert "warning" in kinds and "clip" in kinds
     assert next(m[1]["why"] for m in msgs if m[1]["type"] == "clip") == "PHONE"
+    assert not p._clip_requests(st, phone, [], now + 1)  # còn trong thời gian chờ
+    st.features.update(clips=False)                      # tắt clip: vẫn xin chùm khung ảnh
+    assert p._clip_requests(st, phone, [], now + 60)
+    st.features.update(objects=False)                    # tắt cả hai: không xin gì
+    assert not p._clip_requests(st, phone, [], now + 120)
 
 
 def test_schema_contract():

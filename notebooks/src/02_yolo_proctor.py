@@ -1,8 +1,9 @@
 # %% [markdown]
-# # 02 · YOLO phát hiện vật thể trên khung hình đã làm mờ mặt
+# # 02 · YOLO phát hiện vật thể trên khung camera 320 px
 #
-# Server ExamGuard chạy YOLO trên khung **320 px, mặt đã bị pixel hóa ngay trên máy thí sinh**. Để mô hình quen với đúng
-# phân bố này, notebook làm mờ mặt trong ảnh huấn luyện bằng cùng cách (khối 6×8, hộp mặt nới 1,5×1,7) rồi nén JPEG chất lượng 0,7.
+# Server ExamGuard chạy YOLO trên khung **320 px, JPEG 0,7** gửi từ máy thí sinh. Từ 12/2026 trình duyệt **không còn làm
+# mờ mặt** (để giám thị xác nhận được hành vi), nên mặc định notebook chỉ thu nhỏ + nén giống trình duyệt.
+# Đặt `PIXELATE_FACES = True` chỉ để tái lập mô hình cũ (làm mờ mặt khối 6×8, hộp mặt nới 1,5×1,7).
 #
 # **Lớp:** `person` (để đếm người thứ hai), `cell phone`, `book`, `laptop`, `tv` (màn hình phụ), `headphones`.
 #
@@ -88,9 +89,9 @@ SEED = 0
 CANDIDATES = [("yolo11n.pt", 320), ("yolo26n.pt", 320), ("yolo26s.pt", 320), ("yolo26n.pt", 480)]
 MAX_COST = 2.5             # không chọn mô hình chậm hơn mốc quá số lần này: server chịu ít thí sinh đi đúng chừng đó lần
 MAX_FALSE = 0.01           # tỉ lệ khung báo nhầm tối đa mỗi lớp trên webcam
-# Phải khớp trình duyệt đang chạy: main hiện pixel hóa mặt trước khi gửi (face.ts::blurredFrame) -> True.
-# Bản trình duyệt gửi khung rõ mặt -> đặt False.
-PIXELATE_FACES = True
+# Phải khớp trình duyệt đang chạy: từ 12/2026 máy thí sinh gửi khung rõ mặt (face.ts::cameraFrame) -> False.
+# True chỉ để tái lập mô hình cũ.
+PIXELATE_FACES = False
 
 USE_FPI = True
 FPI_MAX_POS, FPI_MAX_NEG = 3000, 800      # ảnh có / không có điện thoại lấy từ FPI-Det (train)
@@ -541,19 +542,18 @@ for sp in ("train", "val"):
     print(sp, "- số hộp bù thêm:", fill_split(sp, teacher_predict))
 
 # %% [markdown]
-# ## 3. Làm mờ mặt + thu nhỏ + JPEG 0,7 — giống hệt khung thí sinh gửi lên
-# Dò mặt bằng YuNet (OpenCV Zoo, MIT). Tọa độ nhãn YOLO là tỉ lệ nên không đổi khi thu nhỏ ảnh.
-# Điện thoại giơ trước mặt có thể bị xóa mất cùng khuôn mặt; khi đó nhãn của nó cũng phải bỏ, nếu không ta bắt mô hình
+# ## 3. Thu nhỏ + JPEG 0,7 — giống hệt khung thí sinh gửi lên
+# Tọa độ nhãn YOLO là tỉ lệ nên không đổi khi thu nhỏ ảnh.
+# Khi `PIXELATE_FACES = True` (tái lập bản cũ): dò mặt bằng YuNet (OpenCV Zoo, MIT) rồi làm mờ. Điện thoại giơ trước mặt có thể bị xóa mất cùng khuôn mặt; khi đó nhãn của nó cũng phải bỏ, nếu không ta bắt mô hình
 # "thấy" điện thoại trong một mảng ô vuông. Tai nghe nhét tai cũng vậy; tai nghe chụp to thì vẫn còn vệt nên giữ nhãn.
-# `PIXELATE_FACES = False` thì bỏ qua bước làm mờ.
 #
 # Mỗi cỡ ảnh trong `CANDIDATES` có một bộ riêng (`export_320`, `export_480`), làm từ cùng ảnh gốc.
 
 # %%
 YUNET = WORK / "face_detection_yunet_2023mar.onnx"
-if not YUNET.exists():
+if PIXELATE_FACES and not YUNET.exists():
     urllib.request.urlretrieve("https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx", YUNET)
-detector = cv2.FaceDetectorYN.create(str(YUNET), "", (320, 320), 0.6)
+detector = cv2.FaceDetectorYN.create(str(YUNET), "", (320, 320), 0.6) if PIXELATE_FACES else None
 
 
 def pixelate_faces(img: np.ndarray) -> tuple[np.ndarray, list[tuple]]:
@@ -616,7 +616,7 @@ def data_dir(size: int) -> Path:
 
 
 def build_sets() -> dict:
-    """EXPORT (ảnh gốc) -> một bộ đã mờ mặt cho mỗi cỡ ảnh. Không đụng ảnh gốc nên chạy lại ô này được."""
+    """EXPORT (ảnh gốc) -> một bộ như trình duyệt gửi cho mỗi cỡ ảnh. Không đụng ảnh gốc nên chạy lại ô này được."""
     n = {"mặt": 0, "nhãn điện thoại bị che": 0, "nhãn tai nghe bị che": 0}
     for size in SIZES:
         shutil.rmtree(data_dir(size), ignore_errors=True)
@@ -874,7 +874,7 @@ if ON_KAGGLE:
     print("Muốn dùng ở phiên khác thì tải các file này lên thành một Kaggle Dataset rồi Add Input.")
 
 # %% [markdown]
-# ## 7. Kiểm tra nhanh giống server: xác suất theo nhóm trên một khung đã làm mờ
+# ## 7. Kiểm tra nhanh giống server: xác suất theo nhóm trên một khung
 # Cùng logic với `backend/app/services/vision.py`: điện thoại/sách/tai nghe/màn hình = xác suất lớn nhất;
 # "người thứ hai" = độ tin cậy của hộp người thứ HAI sau NMS.
 

@@ -28,9 +28,11 @@ python -m venv .venv ; .venv\Scripts\pip install -r requirements.txt -r requirem
 .venv\Scripts\python -m pytest -q tests/test_units.py::test_schema_contract
 ```
 
-Trên macOS/Linux đổi `.venv\Scripts\` thành `.venv/bin/`. Trên macOS có thể nhấn đúp `ExamGuard.command` (tự cài môi
-trường, build frontend khi mã đổi, chạy server ở `http://localhost:8100`, mở trình duyệt) — file này **chỉ dùng cho
-macOS**, không có bản Windows tương đương.
+Trên macOS/Linux đổi `.venv\Scripts\` thành `.venv/bin/`. Nhấn đúp `ExamGuard.bat` (Windows) hoặc `ExamGuard.command`
+(macOS) để tự cài môi trường, build frontend khi mã đổi, chạy server ở `http://localhost:8100` và mở trình duyệt. Hai file
+làm cùng các bước, sửa một file thì sửa cả file kia. `ExamGuard.bat` phải giữ CRLF và UTF-8 **không BOM** (`chcp 65001` ở dòng
+2; BOM làm hỏng dòng `@echo off`, LF làm `goto` nhảy sai nhãn, `.gitattributes` ghim `*.bat eol=crlf`); nó kiểm tra
+`/api/health` qua `127.0.0.1` vì trên Windows `localhost` thử `::1` trước và mất ~2 giây mới lùi về IPv4.
 
 Frontend (Node 20+, chạy trong `frontend/`):
 
@@ -93,7 +95,7 @@ frontend/src/monitor/*  ──1 WebSocket──▶  routers/exam.py (ws_router) 
    face.ts (BlazeFace 1fps)                                                      │
    audio.ts (Silero VAD)                                                         ├─ bus.publish_features
    browser.ts (tab/focus/paste/IME)                                              └─ bus.publish_frame(high|low)
-   screenshot.ts (320px, mặt pixel hóa)                                                   │
+   screenshot.ts (320px, rõ mặt)                                                          │
    features.ts ──▶ cửa sổ 2 giây                            services/bus.py (InMemory | Redis Streams)
    store.ts (đệm IndexedDB khi mất mạng)                              │                  │
    transport.ts ──▶ gửi + gửi bù                      _feature_loop            _frame_loop
@@ -113,25 +115,33 @@ Những bất biến đã mã hóa trong pipeline, đừng vô tình phá:
 - Cửa sổ gửi bù sau khi mất mạng (`t_index <= last_t_index`) **được lưu nhưng không làm đổi** risk hiện tại.
 - Khung hình chỉ được ghi xuống đĩa khi có cờ (`_save_evidence`, `EVIDENCE_FRAMES=flagged`); ngoài ra bị bỏ. Mỗi ảnh
   có file `.json` cùng tên (lý do chụp, hộp mặt máy thí sinh gửi, hộp YOLO từ `YoloDetector.detect`) để
-  `EvidencePlayer.tsx` phát lại chuỗi khung có vẽ hộp. Ghi file `.json` hỏng không được làm hỏng lô ghi CSDL; dọn bằng
-  chứng phải xóa cả hai file.
-- **Đoạn bằng chứng ±10 giây** (`monitor.ts::clip`): máy thí sinh luôn giữ một vòng đệm 10 giây khung đã mờ mặt
-  **trong RAM, không gửi đi**; có sự kiện mới gửi cả phần trước đó + 3 khung dày 400 ms + 10 giây sau, cùng một
-  `cid`. Nhờ vòng đệm này mà cả sự kiện do **server** phát hiện (điện thoại, màn hình phụ — máy thí sinh không tự
-  thấy) vẫn có phần *trước* lúc phát hiện: server gửi `{"type":"clip"}` qua `CandidateHub` để xin. Hệ quả trong
-  `_save_evidence`: **không** được xoá sạch `st.burst` sau mỗi lần ghi (phần sau còn đang tới) và **không** được
-  cắt theo thời điểm nhận (phần trước có `t_rel` sớm hơn tới 10 giây) — hai chỗ này trước đây làm ngược lại.
+  `EvidencePlayer.tsx` phát lại chuỗi khung có vẽ hộp. Ghi file `.json` hỏng không được làm hỏng lô ghi CSDL.
+- **Chùm khung ±10 giây** (`monitor.ts::burst`): máy thí sinh luôn giữ một vòng đệm 10 giây khung **trong RAM, không gửi
+  đi**; có sự kiện mới gửi phần trước đó + 3 khung dày 400 ms + 10 giây sau, cùng một `cid`. Hệ quả trong
+  `_save_evidence`: **không** được xoá sạch `st.burst` sau mỗi lần ghi (phần sau còn đang tới) và **không** được cắt theo
+  thời điểm nhận (phần trước có `t_rel` sớm hơn tới 10 giây). `Pipeline.forget` ghi nốt phần còn trong đệm khi nộp bài.
+  Chùm khung (tính năng `objects`, YOLO chạy trên đó) và clip (tính năng `clips`) độc lập: tắt một cái thì cái kia vẫn chạy.
+- File bằng chứng nằm ở `evidence/exam_<id>/attempt_<id>/`; bản cũ nằm phẳng ở `evidence/attempt_<id>/` nên luôn đi qua
+  `clips.evidence_file`, đừng tự ghép đường dẫn. Dọn bằng chứng phải xóa cả file `.json` đi kèm ảnh và clip.
+- **Clip bằng chứng (video + âm thanh)** — `frontend/src/monitor/clips.ts` ↔ `backend/app/services/clips.py`: máy thí
+  sinh ghi liên tục vào bộ đệm vòng ~15 giây **trong RAM, không gửi**; sự kiện (`monitor.ts::evidence`: quay đầu đi,
+  không thấy mặt, rời cửa sổ rồi quay lại, nhiều mặt, tiếng nói; hoặc server gửi `{"type":"clip"}` khi YOLO thấy vật
+  thể / có cờ mới) → gửi các đoạn WebM ~4 giây phủ 10 s trước + 10 s sau, tối đa 40 s/clip, nghỉ 15 s giữa hai clip
+  (`ClipPlanner`, có test). Mỗi đoạn là một MediaRecorder riêng vì mảnh `timeslice` sau mảnh đầu không phát riêng
+  được. Server giữ đoạn tạm ở `clips_tmp/` (mất khi khởi động lại), chỉ chuyển vào bằng chứng khi có cờ gần đó
+  (`Pipeline._take_pending` / `_attach_now`), quá 180 s thì xóa. Bắt buộc `Attempt.consent_at` (ô đồng ý ở Precheck)
+  — `/api/exam/start` trả 409 nếu kỳ thi bật `clips` mà chưa đồng ý; test gửi `CONSENT`.
 - Dashboard chỉ nhận đẩy khi risk đổi ≥ 2 điểm hoặc sau 10 giây — đừng đổi thành đẩy mọi cửa sổ.
 - Vật thể phải có ở **≥ 2 khung gần nhau** mới tính (`confirm_objects`, điểm cao thứ hai). Khung mẫu gửi ~2 giây một
   lần (`SAMPLE_FRAME_SECONDS`), nên quay lại "khung mới nhất ghi đè" sẽ vừa mất phát hiện vừa tăng cờ sai. Tải YOLO =
   số thí sinh / `SAMPLE_FRAME_SECONDS` khung/giây.
-- `FaceTracker.detect` gộp hai hộp của cùng một đầu (BlazeFace hay trả vậy); hộp bị gộp vẫn nằm trong `dup` để làm mờ.
+- `FaceTracker.detect` gộp hai hộp của cùng một đầu (BlazeFace hay trả vậy); hộp bị gộp vẫn nằm trong `dup`.
 - Hàng đợi khung có 2 mức ưu tiên: chùm sự kiện (`high`) luôn giữ, khung mẫu (`low`) bị bỏ khi quá tải.
 
 ### Trang thử camera (`/test/camera`)
 
 `pages/test/CameraTest.tsx` + `routers/devtest.py`: bật camera, xem xác suất từng lớp, fps và tỉ lệ phát hiện của từng tình
-huống mà không tạo phiên thi. Dùng lại đúng `FaceTracker`, `blurredFrame`, `keystrokeWindow`, `YoloDetector` và `RuleScorer`
+huống mà không tạo phiên thi. Dùng lại đúng `FaceTracker`, `cameraFrame`, `keystrokeWindow`, `YoloDetector` và `RuleScorer`
 của giờ thi — đừng cài lại công thức riêng ở đây, số đo sẽ lệch hệ thống thật. Không ghi CSDL, không lưu ảnh; cả nhóm
 `/api/dev/*` trả 404 khi `DEV_QUICK_LOGIN=0`. Chỉ chấm bằng luật mặt/vật thể/nhịp gõ, không chạy GRU và không có luật trình duyệt.
 
@@ -177,7 +187,7 @@ nhiều mô hình (`CANDIDATES`: YOLO11n, YOLO26n/s) và tự chọn; mỗi mô 
 `eg_common.py::yolo_raw` quy về một dạng. Bề ngang khung máy thí sinh gửi đi theo cỡ ảnh của mô hình
 (`YoloDetector.frame_width`, 320–480, qua `/api/exam/state`); đổi cỡ thì tải YOLO tăng theo (480 px ≈ 2,3 lần 320 px).
 
-Notebook 09 đo **khoảng cách miền** của YOLO: notebook 02 huấn luyện trên COCO/Open Images *mô phỏng* mờ mặt,
+Notebook 09 đo **khoảng cách miền** của YOLO: notebook 02 huấn luyện trên COCO/Open Images (bản cũ *mô phỏng* mờ mặt),
 còn 09 chạy nó trên khung OEP thật đã qua đúng `browser_frame`. Nhãn ở **mức khung** (lớp nào có trong khung +
 đếm người) chứ không phải hộp — đó là lựa chọn đúng chứ không phải cắt bớt, vì `risk.py` chỉ tiêu thụ `obj_*` dưới
 dạng một xác suất cho cả khung, và chỉ `obj_person_extra` cần hộp (mà cũng chỉ để đếm ≥ 2 người sau NMS). OEP
@@ -236,7 +246,7 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
 - `services/ai_features.py`: danh mục tính năng AI bật/tắt **theo kỳ thi** (`Exam.ai_features_json`, chỉ lưu khóa đã
   đặt, thiếu = bật). Áp dụng ở cả hai đầu: máy thí sinh (`monitor.ts`, đọc từ `/api/exam/state`) không chạy/không gửi,
   và pipeline che modality qua `FEATURE_MODALITY`, từ chối khung khi tắt `objects`, chỉ chấm luật khi tắt `fusion` —
-  để máy thí sinh cũ vẫn bị chặn. Tắt `face` vẫn phải dò mặt nếu còn gửi ảnh (pixel hóa mặt trước khi gửi).
+  để máy thí sinh cũ vẫn bị chặn. Tắt `face` vẫn dò mặt nếu còn gửi ảnh (hộp mặt vẽ lên bằng chứng) hoặc còn xác thực lại.
   Repo không có hệ migration: cột thêm vào bảng đã có phải khai báo ở `db._LATE_COLUMNS`.
 - `services/collusion.py`: phân tích sau giờ thi — chỉ số ω có điều kiện năng lực/độ khó, đáp án quy về đề gốc,
   ngưỡng Bonferroni, lọc trước bằng đáp án sai hiếm, DTW thời gian, nhóm Louvain (`networkx`).
@@ -244,10 +254,19 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
   `CandidateHub` cho hai chiều WebSocket (dashboard giám thị / cảnh báo về máy thí sinh).
 - `services/facereg.py`: FaceReg là **dịch vụ ngoài**, gọi server-to-server; `FACEREG_ADMIN_TOKEN` không bao giờ ra
   trình duyệt. Trống `FACEREG_URL` = chế độ thử, bỏ qua xác thực.
-- `routers/`: `auth` (JWT, 3 vai trò), `admin` (ngân hàng câu hỏi, kỳ thi, nhập CSV), `exam` (thí sinh + WebSocket
+- `Exam.open_join` (tắt mặc định, quản trị bật trong tab Tổng quan): `POST /api/auth/join` cho bất kỳ ai biết mã kỳ thi
+  vào bằng họ tên, tự tạo thí sinh `KHACH-xxxxx` + mã dự thi. Chỉ để thử luồng thí sinh — khác `DEV_QUICK_LOGIN` (cả
+  server, chỉ vào thí sinh có sẵn). `tests/conftest.py` ghim `ADMIN_USERNAME` để `backend/.env` cục bộ không làm hỏng test.
+- Phân quyền: chỉ có **thí sinh** và **cán bộ**. Mọi tài khoản cán bộ cùng quyền (`security.require_staff`, không còn
+  `require_admin`); cột `User.role` admin/proctor chỉ còn để tương thích dữ liệu cũ — đừng dựa vào nó để chặn quyền.
+- `routers/`: `auth` (JWT), `admin` (ngân hàng câu hỏi, kỳ thi, nhập CSV), `exam` (thí sinh + WebSocket
   giám sát), `proctor` (dashboard, chi tiết phiên, duyệt cờ = nhãn, thống kê C4/C5, xuất đặc trưng), `analysis`
   (thông đồng, truy vết lộ đề).
 - Mọi lần giám thị xem bằng chứng đều ghi `AuditLog`; dữ liệu xuất ra chỉ có mã giả danh.
+- Hồ sơ bằng chứng (`/proctor/evidence` → `/:examId` → `/:attemptId`): kỳ thi → thí sinh → hành vi bị ghi nhận.
+  Tải `.zip` theo cờ / phiên / kỳ thi (`…/evidence.zip`, ảnh + clip, không ghi họ tên); dọn ở tab "Dọn bằng chứng" của
+  trang quản trị. API tổng hợp ở `proctor.py` (`/evidence/exams…`); danh sách sự kiện tính là "bị ghi nhận" là `RECORDED_EVENTS`, có
+  bản sao ở `frontend/src/components/eventLabels.ts` — sửa một bên phải sửa bên kia.
 - Frontend: trang giám thị/quản trị bọc trong `components/Layout.tsx::StaffLayout` (thanh bên + tự kiểm tra đăng nhập,
   `adminOnly` chặn ở giao diện); trang công khai/thí sinh dùng `CenterLayout`. Thao tác có trạng thái chạy/lỗi dùng
   `useAction` trong `components/ui.tsx`; icon là SVG tự vẽ ở `components/Icon.tsx` (không thêm thư viện UI). Màu chỉ
@@ -256,20 +275,12 @@ biết*, kèm thứ tự việc cho buổi thử phần cứng; có số liệu 
 
 ## Nguyên tắc thiết kế không được vi phạm
 
-- **Dữ liệu thô không rời máy thí sinh — trừ đoạn vi phạm.** Luồng chạy liên tục vẫn chỉ có: 54 số/2 giây, JPEG
-  320px đã **pixel hóa mặt ngay trên máy**, ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm).
-  **Ngoại lệ có chủ đích:** khi phát hiện dấu hiệu bất thường, máy thí sinh gửi thêm một đoạn **video ~±10 giây,
-  KHÔNG làm mờ mặt** (`monitor/videoclip.ts` → `POST /api/exam/clip`, bật/tắt bằng `EVIDENCE_VIDEO`;
-  kỳ thi tắt tính năng `objects` thì server từ chối cả khung lẫn video). Lý do:
-  khung 320px mặt pixel hóa 6×8 **không đủ để giám thị kết luận** đúng người hay đúng hành vi, mà kết luận lại là
-  việc của giám thị — bằng chứng không xem được thì không phải bằng chứng. Đánh đổi: đoạn đó là **dữ liệu sinh
-  trắc học**, nên (a) chỉ sinh ra khi có sự kiện, không quay cả buổi, (b) mỗi lần xem/tải ghi `AuditLog`,
-  (c) trang đăng nhập thí sinh phải nói rõ điều này — đừng sửa câu đó thành "video không được gửi đi". **Âm thanh
-  vẫn không bao giờ rời máy**, kể cả trong video (chỉ ghi track hình).
-- **Việc ghi video nằm ở máy thí sinh, không phải server.** Server không nhận luồng camera nào cả, nên không có
-  cách nào tự quay; nó chỉ nhận, lưu và phục vụ lại. Vì vậy chi phí tính theo **số vi phạm**, không theo thời
-  lượng bài thi. `videoclip.ts` cắt thành đoạn 5 giây độc lập thay vì ghép một file — mảnh WebM sau không tự phát
-  được, ghép ẩu ra video vỡ hình, thứ tệ nhất cho một bằng chứng.
+- **Không truyền hình/tiếng liên tục, không gửi nội dung phím.** Rời máy chỉ có: 54 số/2 giây, JPEG 320px **rõ mặt**,
+  ảnh crop khuôn mặt cho FaceReg (bỏ ngay sau khi tính điểm), và **clip video + âm thanh ~20 giây quanh sự kiện** khi kỳ
+  thi bật `clips` và thí sinh đã đồng ý (thêm từ 12/2026 theo yêu cầu). Làm mờ mặt đã bỏ từ 12/2026 theo yêu cầu, để giám thị xác
+  nhận hành vi: ảnh rõ mặt là dữ liệu cá nhân nhạy cảm, chỉ lưu khi có cờ, mọi lần xem đều ghi `AuditLog`, và lời
+  thông báo cho thí sinh (CandidateLogin, Precheck) phải nói đúng điều đó. `eg_common.browser_frame` (mặc định
+  `blur_faces=False`) phải xử lý ảnh khớp `face.ts::cameraFrame`.
 - **Nhịp gõ được bảo vệ trước khi gửi**: chuẩn hóa theo 60 giây đầu + lượng tử hóa + nhiễu Laplace
   (`privatize`, `PRIVATE_KEYSTROKE_FEATURES`); đường cong privacy–utility ở notebook 04.
 - **Hệ thống chỉ hỗ trợ — giám thị kết luận.** Không có thao tác nào tự khóa bài, kể cả khi risk tối đa. Mất mạng chỉ

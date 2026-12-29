@@ -1,7 +1,7 @@
 # ExamGuard — nền tảng thi trực tuyến có hỗ trợ phát hiện gian lận
 
 Cài đặt theo `KE_HOACH_TRIEN_KHAI.md`: mọi laptop có webcam đều thi được; máy thí sinh chỉ làm việc nhẹ, phần nặng ở server;
-âm thanh và nội dung phím không bao giờ rời máy; video (không làm mờ mặt) chỉ được gửi ~10 giây trước và sau mỗi vi phạm camera thấy được. **Hệ thống chỉ hỗ trợ — giám thị là người kết luận.**
+nội dung phím không bao giờ rời máy; hình và tiếng không truyền liên tục, chỉ gửi ảnh chụp định kỳ và clip ~10 giây trước và sau mỗi sự kiện (thí sinh phải đồng ý trước). **Hệ thống chỉ hỗ trợ — giám thị là người kết luận.**
 
 ```
 ExamGuard/
@@ -15,11 +15,13 @@ ExamGuard/
 └── docker-compose.yml           # PostgreSQL/TimescaleDB + Redis Streams + ứng dụng
 ```
 
-## 1. Chạy trên macOS (phát triển)
+## 1. Chạy trên máy (phát triển)
 
-Cần Python 3.10/3.11 và Node 20+.
+Cần Python 3.10+ và Node 20+.
 
-**Cách nhanh trên macOS:** nhấn đúp `ExamGuard.command` trong Finder. File này tự cài môi trường (lần đầu), build lại giao diện khi mã nguồn thay đổi, chạy server ở http://localhost:8100 và mở trình duyệt. Đóng cửa sổ Terminal để tắt.
+**Cách nhanh:** trên Windows nhấn đúp `ExamGuard.bat`, trên macOS nhấn đúp `ExamGuard.command` trong Finder. File này tự cài môi trường (lần đầu), build lại giao diện khi mã nguồn thay đổi, chạy server ở http://localhost:8100 và mở trình duyệt. Đóng cửa sổ dòng lệnh để tắt. Đổi cổng: `set PORT=8200` (Windows) hoặc `PORT=8200 ./ExamGuard.command` (macOS) rồi chạy lại.
+
+Các lệnh từng bước bên dưới viết cho macOS; trên Windows đổi `.venv/bin/` thành `.venv\Scripts\`.
 
 Hoặc làm từng bước:
 ```bash
@@ -82,7 +84,8 @@ FaceReg → **sinh đề riêng** (hoán vị câu, hoán vị đáp án, tham s
 | Nhịp gõ | dwell/flight, loại phím ảo của bộ gõ (Unikey, EVKey, Telex/VNI của hệ điều hành) | đã chuẩn hóa theo 60 s đầu + lượng tử hóa + nhiễu Laplace |
 | Trình duyệt | rời tab, mất focus, thoát toàn màn hình, thu nhỏ cửa sổ, đổi màn hình, cố dán/kéo thả/sao chép, gõ sau khi quay lại | số đếm + sự kiện |
 | Bài làm | đổi câu, đổi đáp án, thời gian so với độ khó | số |
-| Khung hình | 320 px, **mặt bị pixel hóa trên máy**, khoảng 2 s một khung (`SAMPLE_FRAME_SECONDS`; máy yếu thưa gấp đôi) + chùm 10 khung (2 khung/s trong 5 s) khi có sự kiện, kèm tọa độ hộp khuôn mặt | JPEG ~10 KB |
+| Clip bằng chứng | Ghi liên tục vào bộ đệm vòng 15 giây **trên máy, không gửi**; khi có sự kiện (quay đầu đi, không thấy mặt, rời cửa sổ, nhiều mặt, tiếng nói, server thấy điện thoại…) gửi đoạn WebM 10 s trước + 10 s sau (320 px, 10–15 khung/giây, có tiếng). Bật/tắt theo kỳ thi, thí sinh phải đồng ý; server chỉ giữ khi có cờ | ~0,7 MB / sự kiện |
+| Khung hình | 320 px, **rõ mặt** (không làm mờ từ 12/2026, để giám thị xác nhận hành vi), khoảng 2 s một khung (`SAMPLE_FRAME_SECONDS`; máy yếu thưa gấp đôi) + chùm khung 10 s trước và sau khi có sự kiện, kèm tọa độ hộp khuôn mặt | JPEG ~10 KB |
 | Watchdog | đo độ trễ khung hình giao diện; chậm → giảm tần suất | `lag_ms`, `monitor_load` |
 
 **Cảnh báo tức thời cho thí sinh** (`frontend/src/monitor/warnings.ts`): khi phát hiện hành vi, màn hình thí sinh hiện cảnh báo
@@ -98,14 +101,14 @@ Mất mạng: đặc trưng và câu trả lời đệm trong IndexedDB, gửi b
 Không có thao tác nào tự khóa bài.
 
 **Trong giờ thi — server** (`backend/app/services/pipeline.py`): gateway WebSocket → hàng đợi tách luồng đặc trưng / khung
-(khung 2 mức ưu tiên: chùm sự kiện luôn giữ, khung mẫu bỏ ngẫu nhiên khi quá tải) → YOLO theo lô trên khung mờ mặt (bỏ khung sau khi
+(khung 2 mức ưu tiên: chùm sự kiện luôn giữ, khung mẫu bỏ ngẫu nhiên khi quá tải) → YOLO theo lô trên khung camera (bỏ khung sau khi
 xử lý) → bổ sung đặc trưng danh tính + vật thể → **chấm rủi ro** (luật ngưỡng có giải thích; nếu có mô hình hợp nhất đã qua đánh giá thì lấy max(luật, mô hình))
 → ghi lô xuống CSDL → cờ (ngưỡng theo hạng máy) → đẩy dashboard qua WebSocket chỉ khi điểm đổi.
 
 **Thử camera** (`/test/camera`, chỉ khi `DEV_QUICK_LOGIN=1`): xem mô hình đang thấy gì, đo fps và tỉ lệ phát hiện từng tình huống
 (điện thoại, tai nghe, sách, màn hình phụ, người thứ hai, quay đầu...), thử nhịp gõ. Không tạo phiên thi, không lưu ảnh.
 
-**Giám thị** (`/proctor`): bảng trực tiếp; chi tiết phiên với đồ thị rủi ro, lý do cờ, khung bằng chứng (mặt đã mờ; mọi lần xem đều
+**Cán bộ** (`/proctor`, `/admin` — mọi tài khoản cán bộ cùng quyền): bảng trực tiếp; chi tiết phiên với đồ thị rủi ro, lý do cờ, khung ảnh và clip bằng chứng (rõ mặt; mọi lần xem đều
 ghi nhật ký), sự kiện, xác thực lại; **xác nhận/bác cờ = nhãn**; mẫu ngẫu nhiên phiên không bị gắn cờ (ước lượng recall);
 thống kê C4/C5 (tỉ lệ cờ đúng, κ giữa giám thị, theo hạng máy, độ trễ pipeline); xuất đặc trưng + nhãn **chỉ có mã giả danh**.
 
@@ -122,14 +125,14 @@ Mỗi notebook tự cài thư viện, tự tải dữ liệu, nhúng sẵn `feat
 | Notebook | Nội dung | Dữ liệu tự tải | Kết quả → nơi dùng |
 |---|---|---|---|
 | `01_keystroke_llm` | Phát hiện chép câu trả lời LLM bằng nhịp gõ, song ngữ Việt–Anh; XGBoost + TCN; riêng/chung/chéo ngôn ngữ; né tránh (FP/FT) | Dong et al. 2026 (tiếng Việt, ~640 MB, Google Drive), IJCB 2024 (tiếng Anh, Git LFS) | `keystroke_windows.parquet` → notebook 03, 04 |
-| `02_yolo_proctor` | So YOLO11n, YOLO26n, YOLO26s (320 và 480 px) trên ảnh đã làm mờ mặt rồi chọn bản tốt nhất trên webcam: người, điện thoại, sách, laptop, tv, tai nghe | COCO 2017 + Open Images V7 (FiftyOne) + FPI-Det (Google Drive, ~1,1 GB) + ảnh webcam tự quay ở `phone_webcam/` (cách quay và soát nhãn: mục 2c của notebook) | `proctor_yolo.onnx` → `backend/models/` |
+| `02_yolo_proctor` | So YOLO11n, YOLO26n, YOLO26s (320 và 480 px) trên ảnh nén như trình duyệt gửi (`PIXELATE_FACES=True` để tái lập bản cũ làm mờ mặt) rồi chọn bản tốt nhất trên webcam: người, điện thoại, sách, laptop, tv, tai nghe | COCO 2017 + Open Images V7 (FiftyOne) + FPI-Det (Google Drive, ~1,1 GB) + ảnh webcam tự quay ở `phone_webcam/` (cách quay và soát nhãn: mục 2c của notebook) | `proctor_yolo.onnx` → `backend/models/` |
 | `03_fusion_mil` | Mô hình hợp nhất GRU streaming, MIL, modality dropout, tiền huấn luyện tự giám sát; baseline luật; ablation; ngưỡng theo hạng máy | OEP làm thước đo chính (**trên Kaggle mount sẵn, không tải, không cần API token**; trên Colab tải qua Kaggle API) + phiên tổng hợp chỉ để bổ trợ huấn luyện + (tùy chọn) CSV xuất từ ExamGuard | `fusion_v2/<thời điểm>/fusion_gru.onnx` → `backend/models/` (chỉ có khi mô hình hơn luật trên OEP; file khác server từ chối) |
 | `04_privacy_federated` | Tái nhận dạng nhịp gõ trước/sau lớp bảo vệ (đường cong privacy–utility), dựng mặt từ khung mờ (LFW + ArcFace), membership inference không DP vs DP-SGD, FedAvg/FedProx/DP-FedAvg | LFW (sklearn), dữ liệu notebook 01 | hình + bảng cho C2 |
 | `05_glasses_optflow` | **Phát hiện kính AI** — tái lập pipeline HotMobile '26 (SAM 2.1 + RAFT + K-means/silhouette) và đo báo nhầm trên người thật; phơi ra 6 lựa chọn bài báo bỏ trống | tự thu bằng `tools/glasses_capture/` | bảng FP + hình (không có mô hình: pipeline zero-shot, không huấn luyện) |
 | `06_glasses_activeprobe` | **Phát hiện kính AI** — thăm dò chủ động bằng chính màn hình thí sinh: ảnh vi sai bật/tắt, bão hoà màu, tách màu R–B, bậc nhiễu xạ; phương trình cách tử + phân tích độ nhạy | tự thu bằng `tools/glasses_capture/` | ngưỡng + hình cho đề xuất 5.1 |
 | `07_glasses_glint` | **Phát hiện kính AI** — vệt sáng cố định theo đầu: dùng `eg_common.head_pose`, ghép track vệt sáng, hồi quy theo yaw | dùng lại clip của notebook 05 | ngưỡng + hình cho đề xuất 5.2 |
 | `08_keystroke_overnight` | Chạy **luân phiên không cần trông**: 3 mô hình (XGBoost / TCN / GRU nhân quả) × 5 cấu hình ngôn ngữ × né tránh × ablation `warmup_s` (trên `all` và `vi`) × 3 seed = 72 job, mỗi job một file JSON nên mất kết nối là chạy lại tiếp được; thư mục job mang dấu vân tay dữ liệu nên tải thêm dữ liệu là chạy lại từ đầu, và mục 2 dừng hẳn nếu bộ tiếng Việt chưa đủ 45 người | như notebook 01 (tự tải lại nếu thiếu) | `results_keystroke_overnight.csv` + bảng ± lệch chuẩn giữa seed cho C1; tạo `keystroke_windows.parquet` nếu Drive chưa có |
-| `09_oep_objects` | **Khoảng cách miền của YOLO**: lấy khung OEP qua đúng `browser_frame` (320 px, mờ mặt 6×8, JPEG 70), gắn nhãn **mức khung** (đúng cái `risk.py` dùng, không phải hộp) bằng công cụ soát trong notebook, đo AP/recall chia theo người, đề xuất ngưỡng từng lớp; tuỳ chọn tinh chỉnh bằng nhãn giả đã xác nhận. Chạy được trên **Kaggle** (OEP mount sẵn, không tải 12 GB) và Colab | OEP (`raajanwankhade/oep-dataset`) + `proctor_yolo.onnx`/`.pt` của notebook 02 | bảng AP mức khung trên ảnh thật, ngưỡng đề xuất cho `obj_*`; `proctor_yolo_oep.onnx` chỉ khi hơn bản notebook 02 |
+| `09_oep_objects` | **Khoảng cách miền của YOLO**: lấy khung OEP qua đúng `browser_frame` (320 px, JPEG 70; bản cũ làm mờ mặt 6×8 qua `blur_faces=True`), gắn nhãn **mức khung** (đúng cái `risk.py` dùng, không phải hộp) bằng công cụ soát trong notebook, đo AP/recall chia theo người, đề xuất ngưỡng từng lớp; tuỳ chọn tinh chỉnh bằng nhãn giả đã xác nhận. Chạy được trên **Kaggle** (OEP mount sẵn, không tải 12 GB) và Colab | OEP (`raajanwankhade/oep-dataset`) + `proctor_yolo.onnx`/`.pt` của notebook 02 | bảng AP mức khung trên ảnh thật, ngưỡng đề xuất cho `obj_*`; `proctor_yolo_oep.onnx` chỉ khi hơn bản notebook 02 |
 
 Notebook 05–07 là **nghiên cứu giai đoạn 0**: chúng không sinh mô hình nào cho `backend/models/`, và dữ liệu phải
 tự thu — mở `tools/glasses_capture/index.html` bằng Chrome/Edge trên máy có webcam, chọn thư mục lưu, chạy chế độ
@@ -159,7 +162,7 @@ Kiểm thử tải: `ADMIN_PASSWORD=... python loadtest/simulate_candidates.py -
 
 | Giai đoạn | Đã có | Chưa có / cần làm tiếp |
 |---|---|---|
-| 1 Nền tảng | ngân hàng câu hỏi (1/nhiều đáp án, số có tham số, tự luận), kỳ thi, ca thi, nhập CSV, từng câu, giới hạn giờ mỗi câu, autosave, đệm IndexedDB, phân quyền 3 vai trò, nhật ký xem bằng chứng, mã giả danh | Moodle/LTI 1.3; quản lý ca thi trên giao diện còn tối giản |
+| 1 Nền tảng | ngân hàng câu hỏi (1/nhiều đáp án, số có tham số, tự luận), kỳ thi, ca thi, nhập CSV, từng câu, giới hạn giờ mỗi câu, autosave, đệm IndexedDB, phân quyền 2 vai trò (thí sinh, cán bộ — mọi cán bộ cùng quyền), nhật ký xem bằng chứng, mã giả danh | Moodle/LTI 1.3; quản lý ca thi trên giao diện còn tối giản |
 | 2 FaceReg | check-in → token → xác minh server-to-server; xác thực lại bằng ảnh crop; điểm đưa vào luồng đặc trưng | chưa thử với FaceReg thật trên trình duyệt (đã thử bằng FaceReg giả lập trong test); load test riêng luồng check-in |
 | 3 Trình duyệt | toàn màn hình, rời tab/focus, thu nhỏ, màn hình phụ, chặn dán/kéo thả/sao chép/menu, xử lý IME | kiểm thử thủ công Unikey/EVKey trên Windows |
 | 4 Máy thí sinh | đủ các luồng ở mục 3, lượng tử hóa + Laplace, watchdog, hạng máy | đo CPU trên máy yếu thật (DoD ≤ 15–20% một nhân) |

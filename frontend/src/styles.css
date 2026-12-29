@@ -478,3 +478,52 @@ button.switch[aria-checked="true"]::after { transform: translateX(20px); }
 .sig-bar u { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; background: var(--muted); }
 .sig.hit { color: var(--bad); font-weight: 600; }
 .sig.hit .sig-bar i { background: var(--bad); }
+/* Lỗi nhập liệu ngay dưới ô */
+.field-error { color: var(--bad); font-size: 12px; margin-top: 4px; }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--bad); }
+input[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 22%, transparent); }
+.list-select .sub { display: block; color: var(--muted); font-size: 12px; }
+.list-select label.select-all { position: sticky; top: 0; z-index: 1; background: var(--surface-2); font-weight: 500; }
+
+/* Thanh khởi chạy kỳ thi (phần Sửa) */
+.launch-bar { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; justify-content: space-between; padding: 14px 16px;
+  margin-bottom: 16px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface-2); }
+.launch-bar.open { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+.launch-info { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 320px; }
+.launch-bar .alert { margin: 8px 0 0; }
+.ready-item { background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); font-size: 12px; font-weight: 600;
+  padding: 3px 10px; border-radius: 999px; gap: 5px; }
+.ready-item:hover:not(:disabled) { background: var(--surface); border-color: var(--brand); }
+.ready-item.is-ok { color: var(--ok); }
+.ready-item.is-warn { color: var(--warn); }
+.ready-item.is-bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 8px; vertical-align: 1px;
+  animation: pulse 1.6s infinite; }
+.code-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 14px; }
+.code-pair div { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 12px; text-align: center; }
+.code-pair b { display: block; font-family: ui-monospace, Consolas, monospace; font-size: 18px; letter-spacing: .04em; margin-top: 2px; }
+
+/* Hồ sơ bằng chứng */
+.crumbs { display: flex; flex-wrap: wrap; gap: 4px; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+.crumbs .sep { margin: 0 6px; color: var(--line-strong); }
+.crumbs b { color: var(--ink-2); font-weight: 600; }
+.exam-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; }
+.exam-card { display: flex; flex-direction: column; gap: 12px; padding: 18px; border-radius: var(--radius); background: var(--surface);
+  border: 1px solid var(--line); box-shadow: var(--shadow); color: var(--ink); transition: border-color .15s, transform .15s; }
+.exam-card:hover { border-color: var(--brand); transform: translateY(-1px); text-decoration: none; }
+.exam-card .head { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.exam-card .head b { font-size: 15px; }
+.mini-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.mini-stats div { background: var(--surface-2); border-radius: 8px; padding: 8px; text-align: center; }
+.mini-stats b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+.mini-stats b.hot { color: var(--bad); }
+.mini-stats span { font-size: 11px; color: var(--muted); }
+.reason-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.reason-chips span { font-size: 12px; background: var(--bad-bg); color: var(--bad); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.reason-chips span.ev { background: var(--warn-bg); color: var(--warn); }
+.consent { display: flex; gap: 10px; align-items: flex-start; margin: 16px 0 0; padding: 12px 14px; border-radius: var(--radius-sm);
+  border: 1px solid var(--warn); background: var(--warn-bg); color: var(--ink); font-weight: 400; cursor: pointer; }
+.consent input { margin-top: 3px; }
+.clip-stage { min-height: 0; }
+.clip-video { width: 100%; display: block; background: #000; }
+.clip-overlay { position: absolute; left: 0; top: 0; pointer-events: none; }

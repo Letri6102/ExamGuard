@@ -4,7 +4,6 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import { auth } from "../api";
 import type { Staff } from "../types";
 import Icon, { type IconName } from "./Icon";
-import { Alert } from "./ui";
 
 export type { Staff };
 
@@ -18,20 +17,20 @@ export function useStaff(): Staff | null {
   return info;
 }
 
-type NavItem = { to: string; label: string; icon: IconName; adminOnly?: boolean };
+type NavItem = { to: string; label: string; icon: IconName; prefix?: boolean };  // prefix: sáng cả ở trang con
 const NAV: { group: string; items: NavItem[] }[] = [
   { group: "Giám sát", items: [
     { to: "/proctor", label: "Theo dõi trực tiếp", icon: "activity" },
     { to: "/proctor/review", label: "Hàng đợi rà soát", icon: "flag" },
-    { to: "/proctor/evidence", label: "Kho bằng chứng", icon: "camera" },
+    { to: "/proctor/evidence", label: "Hồ sơ bằng chứng", icon: "camera", prefix: true },
   ] },
   { group: "Phân tích", items: [
     { to: "/proctor/metrics", label: "Thống kê", icon: "chart" },
     { to: "/proctor/collusion", label: "Thông đồng", icon: "link" },
-    { to: "/proctor/leak", label: "Truy vết lộ đề", icon: "fileSearch", adminOnly: true },
+    { to: "/proctor/leak", label: "Truy vết lộ đề", icon: "fileSearch" },
   ] },
   { group: "Hệ thống", items: [
-    { to: "/admin", label: "Quản trị", icon: "settings", adminOnly: true },
+    { to: "/admin", label: "Quản trị", icon: "settings" },
   ] },
 ];
 
@@ -45,11 +44,11 @@ export function Brand({ to = "/" }: { to?: string }) {
 }
 
 /**
- * Khung trang nhân viên. Tự kiểm tra đăng nhập (không cần `useStaff` + `if (!staff) return null` ở từng trang);
- * `adminOnly` chặn tài khoản giám thị ngay tại giao diện (server vẫn kiểm tra quyền).
+ * Khung trang cán bộ. Tự kiểm tra đăng nhập (không cần `useStaff` + `if (!staff) return null` ở từng trang).
+ * Mọi tài khoản cán bộ có cùng quyền (xem security.require_staff), nên không có trang nào bị ẩn theo vai trò.
  */
-export function StaffLayout({ title, subtitle, actions, adminOnly, children }: {
-  title: string; subtitle?: ReactNode; actions?: ReactNode; adminOnly?: boolean; children: ReactNode;
+export function StaffLayout({ title, subtitle, actions, children }: {
+  title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode;
 }) {
   const staff = useStaff();
   const nav = useNavigate();
@@ -58,31 +57,26 @@ export function StaffLayout({ title, subtitle, actions, adminOnly, children }: {
   useEffect(() => { setOpen(false); }, [pathname]);
   useEffect(() => { document.title = `${title} · ExamGuard`; }, [title]);
   if (!staff) return null;
-  const isAdmin = staff.role === "admin";
   const logout = () => { auth.clear("staff"); nav("/staff/login"); };
   const initials = (staff.full_name || staff.username).split(/\s+/).map((w) => w[0]).slice(-2).join("").toUpperCase();
 
   return (
     <div className="app">
       <aside className={`sidebar ${open ? "open" : ""}`} aria-label="Điều hướng">
-        <Brand to={isAdmin ? "/admin" : "/proctor"} />
-        {NAV.map(({ group, items }) => {
-          const visible = items.filter((i) => !i.adminOnly || isAdmin);
-          if (!visible.length) return null;
-          return (
-            <nav key={group} aria-label={group}>
-              <div className="nav-group">{group}</div>
-              {visible.map((i) => (
-                <NavLink key={i.to} to={i.to} end className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>
-                  <Icon name={i.icon} size={17} />{i.label}
-                </NavLink>
-              ))}
-            </nav>
-          );
-        })}
+        <Brand to="/admin" />
+        {NAV.map(({ group, items }) => (
+          <nav key={group} aria-label={group}>
+            <div className="nav-group">{group}</div>
+            {items.map((i) => (
+              <NavLink key={i.to} to={i.to} end={!i.prefix} className={({ isActive }) => `nav-link ${isActive ? "active" : ""}`}>
+                <Icon name={i.icon} size={17} />{i.label}
+              </NavLink>
+            ))}
+          </nav>
+        ))}
         <div className="sidebar-foot">
           <span className="avatar" aria-hidden>{initials}</span>
-          <div className="who"><b>{staff.full_name || staff.username}</b><span>{isAdmin ? "Quản trị viên" : "Giám thị"}</span></div>
+          <div className="who"><b>{staff.full_name || staff.username}</b><span>Cán bộ coi thi</span></div>
           <button onClick={logout} title="Đăng xuất" aria-label="Đăng xuất"><Icon name="logout" size={17} /></button>
         </div>
       </aside>
@@ -97,7 +91,7 @@ export function StaffLayout({ title, subtitle, actions, adminOnly, children }: {
           {actions && <div className="cluster">{actions}</div>}
         </header>
         <main className="page-body">
-          {adminOnly && !isAdmin ? <Alert tone="bad">Trang này chỉ dành cho quản trị viên.</Alert> : children}
+          {children}
         </main>
       </div>
     </div>

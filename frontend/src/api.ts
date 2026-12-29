@@ -38,8 +38,10 @@ export const auth = {
 };
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  status: number;
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 
@@ -61,9 +63,40 @@ export async function api<T = any>(role: Role | null, path: string, opts: Reques
   const data = ct.includes("application/json") ? await res.json() : await res.text();
   if (!res.ok) {
     const detail = typeof data === "object" && data ? (data as any).detail : data;
-    throw new ApiError(typeof detail === "string" ? detail : `Lỗi ${res.status}`, res.status);
+    const msg = typeof detail === "string" ? detail : Array.isArray(detail) ? validationText(detail) : "";
+    throw new ApiError(msg || `Lỗi ${res.status}`, res.status);
   }
   return data as T;
+}
+
+// Tên trường trong lỗi kiểm tra dữ liệu (422) của FastAPI -> nhãn tiếng Việt như trên form
+const FIELD_VI: Record<string, string> = {
+  code: "Mã kỳ thi", title: "Tên kỳ thi", duration_minutes: "Thời gian (phút)", per_question_seconds: "Giới hạn mỗi câu (giây)",
+  username: "Tên đăng nhập", password: "Mật khẩu", role: "Vai trò", stem: "Đề bài", type: "Kiểu câu hỏi", status: "Trạng thái",
+  exam_code: "Mã kỳ thi", candidate_code: "Số báo danh", access_code: "Mã dự thi", message: "Nội dung cảnh báo", text: "Nội dung",
+};
+
+type PydanticError = { type?: string; loc?: (string | number)[]; msg?: string; ctx?: Record<string, unknown> };
+
+/** Lỗi 422 của FastAPI là danh sách {loc, type, ctx}: đổi thành câu đọc được, nêu đúng trường sai. */
+function validationText(errors: PydanticError[]): string {
+  return errors.map((e) => {
+    const key = String(e.loc?.[e.loc.length - 1] ?? "");
+    const field = FIELD_VI[key] || key || "Dữ liệu";
+    const c = e.ctx || {};
+    const why: Record<string, string> = {
+      missing: "là bắt buộc",
+      string_pattern_mismatch: key === "code" || key === "username"
+        ? "chỉ được dùng chữ không dấu, số và các ký tự _ . - (không dấu cách)" : "không đúng định dạng",
+      string_too_short: `cần ít nhất ${c.min_length} ký tự`,
+      string_too_long: `tối đa ${c.max_length} ký tự`,
+      greater_than_equal: `phải từ ${c.ge} trở lên`,
+      less_than_equal: `tối đa ${c.le}`,
+      int_parsing: "phải là số nguyên",
+      float_parsing: "phải là số",
+    };
+    return `${field}: ${why[e.type || ""] || e.msg || "không hợp lệ"}`;
+  }).join(" · ");
 }
 
 /** Tải file (CSV, ảnh bằng chứng) có kèm token. */

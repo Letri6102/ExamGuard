@@ -15,7 +15,7 @@ export type AttemptRow = {
 /** GET /api/admin/exams */
 export type AdminExam = {
   id: number; code: string; title: string; duration_minutes: number; per_question_seconds: number | null;
-  shuffle_questions: boolean; shuffle_options: boolean; use_variants: boolean; allow_back: boolean; require_facereg: boolean;
+  shuffle_questions: boolean; shuffle_options: boolean; use_variants: boolean; allow_back: boolean; require_facereg: boolean; open_join: boolean;
   status: "draft" | "open" | "closed"; ai_features: Record<string, boolean>; question_ids: number[]; registrations: number;
 };
 

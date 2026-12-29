@@ -32,6 +32,7 @@ def fake_facereg_transport(state: dict) -> httpx.MockTransport:
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ADMIN_USERNAME", "admin")  # không để backend/.env cục bộ (nếu có) đổi tài khoản test
     monkeypatch.setenv("ADMIN_PASSWORD", "admin-pass-123")
     monkeypatch.setenv("FACEREG_URL", "http://facereg.test")
     monkeypatch.setenv("FACEREG_ADMIN_TOKEN", "fr-admin")

@@ -13,7 +13,9 @@ import TakeExam from "./pages/candidate/TakeExam";
 import AttemptDetail from "./pages/proctor/AttemptDetail";
 import Collusion from "./pages/proctor/Collusion";
 import Dashboard from "./pages/proctor/Dashboard";
-import EvidenceArchive from "./pages/proctor/EvidenceArchive";
+import EvidenceCandidate from "./pages/proctor/evidence/EvidenceCandidate";
+import EvidenceCandidates from "./pages/proctor/evidence/EvidenceCandidates";
+import EvidenceExams from "./pages/proctor/evidence/EvidenceExams";
 import LeakTrace from "./pages/proctor/LeakTrace";
 import Metrics from "./pages/proctor/Metrics";
 import ReviewQueue from "./pages/proctor/ReviewQueue";
@@ -35,7 +37,7 @@ function Home() {
       <div className="hero">
         <h1>Thi trực tuyến, giám sát minh bạch</h1>
         <p>Hệ thống chỉ <b>hỗ trợ</b> giám thị phát hiện bất thường — giám thị luôn là người kết luận cuối cùng.
-          Âm thanh không bao giờ rời máy thí sinh; video chỉ được gửi quanh lúc có dấu hiệu bất thường.</p>
+          Hình và tiếng không truyền liên tục: clip ngắn chỉ được gửi quanh lúc có dấu hiệu bất thường, sau khi thí sinh đồng ý.</p>
       </div>
       <div className="role-cards">
         <Link to="/exam/login" className="role-card">
@@ -46,8 +48,8 @@ function Home() {
         </Link>
         <Link to="/staff/login" className="role-card">
           <span className="stat-icon"><Icon name="shield" /></span>
-          <b>Giám thị / Quản trị</b>
-          <span>Theo dõi phiên thi trực tiếp, rà soát cờ, quản lý kỳ thi và tính năng AI.</span>
+          <b>Cán bộ coi thi</b>
+          <span>Quản lý kỳ thi và tính năng AI, theo dõi trực tiếp, rà soát cờ và xem lại bằng chứng.</span>
           <span className="go">Đăng nhập <Icon name="arrowRight" size={15} /></span>
         </Link>
       </div>
@@ -84,8 +86,10 @@ export default function App() {
       <Route path="/admin" element={<AdminPage />} />
       <Route path="/proctor" element={<Dashboard />} />
       <Route path="/proctor/attempt/:id" element={<AttemptDetail />} />
-      <Route path="/proctor/evidence" element={<EvidenceArchive />} />
       <Route path="/proctor/review" element={<ReviewQueue />} />
+      <Route path="/proctor/evidence" element={<EvidenceExams />} />
+      <Route path="/proctor/evidence/:examId" element={<EvidenceCandidates />} />
+      <Route path="/proctor/evidence/:examId/:attemptId" element={<EvidenceCandidate />} />
       <Route path="/proctor/metrics" element={<Metrics />} />
       <Route path="/proctor/collusion" element={<Collusion />} />
       <Route path="/proctor/leak" element={<LeakTrace />} />

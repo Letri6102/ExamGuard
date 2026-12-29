@@ -12,7 +12,7 @@ export default function LeakTrace() {
   const act = useAction();
   const run = () => act.run(async () => setRes(await api("staff", `/api/analysis/exams/${examId}/leak-trace`, { method: "POST", json: { text } })));
   return (
-    <StaffLayout adminOnly title="Truy vết đề bị lộ" subtitle="Tìm thí sinh nguồn của một đề bị lộ bằng watermark và dấu vân tay nội dung."
+    <StaffLayout title="Truy vết đề bị lộ" subtitle="Tìm thí sinh nguồn của một đề bị lộ bằng watermark và dấu vân tay nội dung."
       actions={<ExamSelect id={examId} pick={pick} exams={exams} />}>
       <Card title="Nội dung bị lộ" subtitle="Dán chữ chép tay hoặc chữ đọc được từ ảnh chụp (OCR). Hệ thống so thứ tự câu, thứ tự phương án, giá trị tham số và cách diễn đạt với đề riêng của từng thí sinh.">
         <textarea id="leak" aria-label="Nội dung bị lộ" rows={9} value={text} onChange={(e) => setText(e.target.value)} placeholder="Dán nội dung đề bị lộ vào đây…" />

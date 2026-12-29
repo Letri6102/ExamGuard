@@ -64,7 +64,7 @@ async def setup(url: str, exam: str, n: int, admin: tuple[str, str]) -> list[tup
                 tok = r.json()["token"]
                 h = {"Authorization": "Bearer " + tok}
                 await c.post("/api/exam/facereg/skip", headers=h)
-                await c.post("/api/exam/start", headers=h)
+                await c.post("/api/exam/start", json={"consent_recording": True}, headers=h)
                 tokens.append((code, tok))
         await asyncio.gather(*(login(i) for i in range(n)))
         return tokens

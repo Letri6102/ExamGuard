@@ -1,4 +1,4 @@
-r"""Pipeline phía server: đặc trưng 2 giây + khung mờ mặt -> điểm rủi ro -> cờ -> dashboard giám thị.
+r"""Pipeline phía server: đặc trưng 2 giây + khung camera 320 px -> điểm rủi ro -> cờ -> dashboard giám thị.
 
   gateway (WebSocket/REST) --publish--> bus --worker đặc trưng--> chấm rủi ro, ghi lô xuống CSDL, cờ, đẩy dashboard
                                          \--worker khung------> YOLO theo lô -> cập nhật xác suất vật thể (khung bị bỏ)
@@ -20,7 +20,8 @@ from sqlalchemy import insert, select, update
 from .. import db as dbmod
 from ..config import Settings
 from ..models import Attempt, Exam, FeatureWindow, Flag, Registration, SessionEvent
-from . import ai_features
+from . import ai_features, clips
+from .clips import evidence_folder
 from .bus import CandidateHub, Hub, InMemoryBus
 from .risk import FeatureSpec, FusionScorer, RuleScorer, load_scorer, update_risk
 from .vision import load_detector
@@ -33,16 +34,12 @@ OBJECT_CONFIRM_S = 6.0  # xác nhận vật thể trên các khung nhận trong 
 # Luật chỉ server phát hiện được (trình duyệt không biết) -> đẩy cảnh báo tức thời cho thí sinh.
 # Các hành vi trình duyệt tự phát hiện (rời tab, dán, mất mặt...) được cảnh báo ngay trên máy, không qua server.
 SERVER_WARNINGS = ("PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN")
-# Vi phạm được phép kèm VIDEO (không làm mờ mặt): chỉ thứ camera nhìn thấy được. Danh sách này phải khớp
-# `VIDEO_WHY` ở frontend/src/monitor/monitor.ts, và server kiểm lại để client bị sửa cũng không đẩy video
-# cho sự kiện trình duyệt — ghi video lúc rời tab chỉ tốn riêng tư, không thêm bằng chứng nào.
-VIDEO_WHY = frozenset({"no_face", "multi_face", "head_away",
-                       "PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN", "FLAGGED"})
 # Bằng chứng: giữ khung trong RAM bao lâu, và mỗi lần ghi lấy tối đa bao nhiêu khung.
 # Một đoạn ±10 giây ~22 khung và phần sau còn đang tới, nên cả hai phải rộng hơn bản chùm 3–5 khung trước đây.
 EVIDENCE_KEEP_S = 45.0
 EVIDENCE_PER_SAVE = 24
 EVIDENCE_MAX_PER_FLAG = 60
+CLIP_REQUEST_COOLDOWN = 20.0  # giây: server yêu cầu máy thí sinh cắt clip (YOLO thấy điện thoại...) tối đa 1 lần/20 s
 WINDOW = 2.0
 
 
@@ -73,6 +70,9 @@ class AttemptState:
     last_t_index: int = -1
     warned: dict[str, float] = field(default_factory=dict)  # mã cảnh báo -> lần gửi gần nhất
     features: dict[str, bool] = field(default_factory=lambda: dict(ai_features.DEFAULTS))  # bật/tắt theo kỳ thi
+    clips_pending: deque = field(default_factory=deque)  # đoạn clip tới khi chưa có cờ (clips.PendingClip)
+    last_flag: tuple[int, float] | None = None           # (id, t kết thúc) cờ vừa đóng: đoạn hậu sự kiện gắn vào đó
+    clip_req_at: float = 0.0
 
 
 class Pipeline:
@@ -92,6 +92,7 @@ class Pipeline:
 
     # ------------------------------------------------------------------ vòng đời
     def start(self) -> None:
+        clips.reset_tmp(self.s)
         self.tasks = [asyncio.create_task(self._feature_loop(), name="features"),
                       asyncio.create_task(self._frame_loop(), name="frames")]
 
@@ -164,6 +165,9 @@ class Pipeline:
                     st.objects.clear()
                     st.recent_objects.clear()
                     st.burst.clear()
+                if not feats.get("clips", True):
+                    clips.discard(list(st.clips_pending))
+                    st.clips_pending.clear()
 
     def forget(self, attempt_id: int) -> None:
         """Bỏ trạng thái trong RAM — nhưng GHI NỐT bằng chứng trước đã.
@@ -173,7 +177,10 @@ class Pipeline:
         Khung đã ghi xuống đĩa thì không liên quan — nộp bài không xoá file nào (xem `purge-evidence`).
         """
         st = self.states.pop(attempt_id, None)
-        if st is None or not st.burst or not st.open_flag or st.open_flag <= 0:
+        if st is None:
+            return
+        clips.discard(list(st.clips_pending))  # đoạn clip tạm chưa gắn được vào cờ nào thì bỏ
+        if not st.burst or not st.open_flag or st.open_flag <= 0:
             return
         names = self._save_evidence(st, st.open_flag)
         if not names:
@@ -189,6 +196,67 @@ class Pipeline:
                              attempt_id, len(names), st.open_flag)
         except Exception as e:  # noqa: BLE001  — mất bằng chứng thì tiếc, nhưng không được làm hỏng việc nộp bài
             log.warning("Không ghi được bằng chứng còn lại của phiên %s: %s", attempt_id, e)
+
+    # ------------------------------------------------------------------ clip bằng chứng (video + âm thanh)
+    async def ingest_clip(self, attempt_id: int, data: bytes, meta: dict) -> bool:
+        """Một đoạn WebM máy thí sinh cắt quanh sự kiện. Cờ đang mở / vừa đóng -> gắn thẳng; chưa có cờ -> giữ tạm."""
+        st = await self.state(attempt_id)
+        if st is None or not st.features.get("clips", True) or self.s.evidence_frames != "flagged":
+            return False
+        clip = await asyncio.to_thread(clips.save_pending, self.s, attempt_id, data, meta)
+        target = None
+        if st.open_flag and st.open_flag > 0:
+            target = st.open_flag
+        elif st.last_flag and clip.t0 <= st.last_flag[1] + clips.ATTACH_MARGIN:
+            target = st.last_flag[0]
+        if target:
+            await asyncio.to_thread(self._attach_now, st.exam_id, attempt_id, target, [clip])
+        else:
+            st.clips_pending.append(clip)
+        old = []
+        while st.clips_pending and st.clips_pending[0].at < time.time() - clips.PENDING_TTL:
+            old.append(st.clips_pending.popleft())
+        clips.discard(old)
+        return True
+
+    def _take_pending(self, st: AttemptState, t_from: float, t_to: float) -> list:
+        """Lấy các đoạn tạm nằm gần khoảng [t_from, t_to] (thời gian phiên); đoạn khác để lại chờ cờ sau hoặc hết hạn."""
+        take, keep = [], []
+        while st.clips_pending:
+            c = st.clips_pending.popleft()
+            near = c.t1 >= t_from - clips.ATTACH_MARGIN and c.t0 <= t_to + clips.ATTACH_MARGIN
+            (take if near else keep).append(c)
+        st.clips_pending.extend(keep)
+        return take
+
+    def _attach_in_tx(self, f: Flag, st: AttemptState, take: list) -> None:
+        if take:
+            names = clips.store_for_flag(self.s, st.exam_id, st.attempt_id, f.id, take)
+            f.clips_json = json.dumps((json.loads(f.clips_json or "[]") + names)[-clips.PER_FLAG:])
+
+    def _attach_now(self, exam_id: int, attempt_id: int, flag_id: int, take: list) -> None:
+        with dbmod.SessionLocal() as db:
+            f = db.get(Flag, flag_id)
+            if f is None:
+                clips.discard(take)
+                return
+            names = clips.store_for_flag(self.s, exam_id, attempt_id, flag_id, take)
+            f.clips_json = json.dumps((json.loads(f.clips_json or "[]") + names)[-clips.PER_FLAG:])
+            db.commit()
+
+    def _clip_requests(self, st: AttemptState, reasons: list[dict], flag_ops: list[dict], now: float) -> list[tuple[int, dict]]:
+        """Sự kiện chỉ server biết (YOLO thấy điện thoại, người thứ hai...) hoặc cờ mới: bảo máy thí sinh gửi clip + chùm khung.
+        Bộ đệm vòng ở máy vẫn còn ~10 giây trước đó nên vẫn có đoạn trước sự kiện. Không phụ thuộc việc có hiện cảnh
+        báo cho thí sinh hay không."""
+        if not (st.features.get("clips", True) or st.features.get("objects", True)):
+            return []
+        why = next((r["code"] for r in reasons if r["code"] in SERVER_WARNINGS), None)
+        if why is None and any(op["op"] == "create" for op in flag_ops):
+            why = "FLAGGED"
+        if why is None or now - st.clip_req_at < CLIP_REQUEST_COOLDOWN:
+            return []
+        st.clip_req_at = now
+        return [(st.attempt_id, {"type": "clip", "why": why})]
 
     # ------------------------------------------------------------------ đặc trưng
     def _server_features(self, st: AttemptState, now: float) -> tuple[dict, dict]:
@@ -261,6 +329,7 @@ class Pipeline:
                 ops = self._flag_logic(st, t_index * WINDOW, reasons, now)
                 flag_ops.extend(ops)
                 warnings.extend(self._server_warnings(st, reasons, ops, now))
+                warnings.extend(self._clip_requests(st, reasons, ops, now))
             touched[st.attempt_id] = (st, msg.get("rx", now))
         await asyncio.to_thread(self._flush, rows, events, flag_ops, [st for st, _ in touched.values()], now)
         for attempt_id, msg in warnings:
@@ -285,10 +354,6 @@ class Pipeline:
             if now - st.warned.get(code, 0) >= self.s.warning_cooldown_seconds:
                 st.warned[code] = now
                 out.append((st.attempt_id, {"type": "warning", "code": code}))
-                # Máy thí sinh không tự thấy điện thoại/màn hình phụ nên không tự ghi đoạn. Xin nó ghi:
-                # vòng đệm bên đó đã giữ sẵn 10 giây TRƯỚC, nên vẫn có phần trước lúc server phát hiện.
-                # FLAGGED cũng xin: đó là đúng thời điểm giám thị sẽ mở ra xem.
-                out.append((st.attempt_id, {"type": "clip", "why": code}))
         return out
 
     def _flag_logic(self, st: AttemptState, t_rel: float, reasons: list[dict], now: float) -> list[dict]:
@@ -351,6 +416,7 @@ class Pipeline:
                     st.open_flag = f.id
                     st.flag_evidence = self._save_evidence(st, f.id)
                     f.evidence_json = json.dumps(st.flag_evidence)
+                    self._attach_in_tx(f, st, self._take_pending(st, f.start_t, f.end_t))
                 elif st.open_flag and st.open_flag > 0:
                     f = db.get(Flag, st.open_flag)
                     if f:
@@ -361,6 +427,9 @@ class Pipeline:
                         if new:
                             st.flag_evidence = (st.flag_evidence + new)[-EVIDENCE_MAX_PER_FLAG:]
                             f.evidence_json = json.dumps(st.flag_evidence)
+                        self._attach_in_tx(f, st, self._take_pending(st, f.start_t, op["t"]))
+                        if op["op"] == "close":
+                            st.last_flag = (f.id, op["t"])
                     if op["op"] == "close":
                         st.open_flag = None
                         st.flag_reasons = Counter()
@@ -451,26 +520,6 @@ def _insert_ignore(db, model):
     return insert(model).prefix_with("OR IGNORE")
 
 
-def evidence_folder(settings: Settings, exam_id: int | None, attempt_id: int) -> Path:
-    """Thư mục bằng chứng của một phiên, xếp theo kỳ thi để xuất/giữ/xoá theo kỳ thi được.
-
-    `exam_id` trống (dữ liệu cũ, hoặc chưa biết kỳ thi) thì dùng lại chỗ cũ phẳng.
-    """
-    root = settings.evidence_dir
-    return (root / f"exam_{int(exam_id)}" / f"attempt_{attempt_id}") if exam_id else (root / f"attempt_{attempt_id}")
-
-
-def clip_dir(settings: Settings, exam_id: int | None, attempt_id: int) -> Path:
-    """Thư mục video đoạn vi phạm của một phiên."""
-    return evidence_folder(settings, exam_id, attempt_id) / "clips"
-
-
-def clip_path(settings: Settings, attempt_id: int, name: str, exam_id: int | None = None) -> Path:
-    if "/" in name or "\\" in name or not name.endswith((".webm", ".mp4")):
-        raise ValueError("bad name")
-    return clip_dir(settings, exam_id, attempt_id) / name
-
-
 def _clean_faces(faces) -> list[list[float]]:
     """Hộp mặt từ máy thí sinh là dữ liệu không tin cậy: tối đa 6 hộp, mỗi hộp 4 số trong [0, 1]."""
     out = []
@@ -496,11 +545,5 @@ def evidence_meta(settings: Settings, attempt_id: int, name: str, exam_id: int |
 
 
 def evidence_path(settings: Settings, attempt_id: int, name: str, exam_id: int | None = None) -> Path:
-    """Đường dẫn một khung bằng chứng. File cũ nằm ở chỗ phẳng nên vẫn phải tìm cả ở đó."""
-    if "/" in name or "\\" in name or not name.endswith(".jpg"):
-        raise ValueError("bad name")
-    p = evidence_folder(settings, exam_id, attempt_id) / name
-    if p.exists() or not exam_id:
-        return p
-    old = settings.evidence_dir / f"attempt_{attempt_id}" / name   # bản trước khi xếp theo kỳ thi
-    return old if old.exists() else p
+    """Đường dẫn một khung bằng chứng (.jpg)."""
+    return clips.evidence_file(settings, exam_id, attempt_id, name, ".jpg")

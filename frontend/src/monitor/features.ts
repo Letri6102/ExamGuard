@@ -51,7 +51,7 @@ export const SAME_FACE_OVERLAP = 0.15;
 
 /**
  * BlazeFace hay trả hai hộp cho CÙNG một đầu (cả mặt + trán/tóc), làm luật "từ 2 khuôn mặt" báo nhầm.
- * Gộp hộp nhỏ vào hộp lớn; hộp bị gộp nằm trong `dup` để khi làm mờ vẫn che cả vùng đó.
+ * Gộp hộp nhỏ vào hộp lớn; hộp bị gộp nằm trong `dup` (eg_common dùng khi tái lập bản cũ làm mờ mặt).
  * Khớp notebooks/eg_common.py::merge_faces.
  */
 export function mergeFaces<T extends FaceBox>(faces: T[]): (T & { dup?: FaceBox[] })[] {

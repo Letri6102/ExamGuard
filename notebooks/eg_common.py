@@ -860,14 +860,18 @@ class YoloOnnx:
         return yolo_summarize(np.asarray(self.sess.run(None, {self.input_name: x})[0][0]), self.names, self.end2end)
 
 
-def browser_frame(bgr: np.ndarray, boxes: list[tuple[float, float, float, float]], width: int = 320) -> np.ndarray:
-    """Giống blurredFrame (face.ts) rồi server giải mã: thu nhỏ 320 -> làm mờ mặt -> JPEG 0,7. boxes: x,y,w,h chuẩn hóa."""
+def browser_frame(bgr: np.ndarray, boxes: list[tuple[float, float, float, float]] | None = None,
+                  width: int = 320, blur_faces: bool = False) -> np.ndarray:
+    """Giống cameraFrame (face.ts) rồi server giải mã: thu nhỏ 320 -> JPEG 0,7. boxes: x,y,w,h chuẩn hóa.
+
+    Từ 12/2026 trình duyệt KHÔNG còn làm mờ mặt, nên mặc định `blur_faces=False`. Đặt True chỉ để tái lập số liệu cũ
+    (khối 6×8 trên hộp mặt nới 1,5×1,7 — cách trình duyệt làm trước đây)."""
     import cv2
 
     h0, w0 = bgr.shape[:2]
     W, H = width, int(h0 / w0 * width + 0.5)
     img = cv2.resize(bgr, (W, H))
-    for x, y, w, h in boxes:
+    for x, y, w, h in (boxes or []) if blur_faces else []:
         cx, cy, bw, bh = (x + w / 2) * W, (y + h / 2) * H, w * W * 1.5, h * H * 1.7
         x0, y0 = int(max(0, cx - bw / 2)), int(max(0, cy - bh / 2))
         x1, y1 = int(min(W, x0 + bw)), int(min(H, y0 + bh))

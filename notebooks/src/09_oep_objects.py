@@ -1,8 +1,8 @@
 # %% [markdown]
 # # 09 · Vật thể trên OEP: đo khoảng cách miền của YOLO và hiệu chỉnh ngưỡng
 #
-# Notebook 02 huấn luyện YOLO trên ảnh **COCO + Open Images được mô phỏng làm mờ mặt**. Nó chưa bao giờ thấy ảnh
-# thật từ webcam phòng thi: độ phân giải thấp, nén JPEG 0,7, ánh sáng trong nhà, mặt bị pixel hóa thật. Notebook này
+# Notebook 02 huấn luyện YOLO trên ảnh **COCO + Open Images (bản cũ mô phỏng làm mờ mặt; từ 12/2026 thì không)**. Nó chưa bao giờ thấy ảnh
+# thật từ webcam phòng thi: độ phân giải thấp, nén JPEG 0,7, ánh sáng trong nhà. Notebook này
 # đo **khoảng cách miền** đó trên OEP và đưa ra ngưỡng theo từng lớp.
 #
 # **Nhãn ở mức khung, không phải hộp — và đó là lựa chọn đúng, không phải cắt bớt.** Server chỉ tiêu thụ
@@ -16,7 +16,7 @@
 # cáo số người gắn nhãn cùng mức đồng thuận nếu có hơn một người.
 #
 # **Bốn việc:**
-# 1. Lấy khung theo **đúng nhịp và đúng cách xử lý của trình duyệt** (`browser_frame`: 320 px, mờ mặt 6×8, JPEG 70).
+# 1. Lấy khung theo **đúng nhịp và đúng cách xử lý của trình duyệt** (`browser_frame`: 320 px, không làm mờ mặt từ 12/2026, JPEG 70).
 # 2. Gắn nhãn mức khung bằng công cụ soát trong notebook (nhãn giả từ YOLO hiện tại điền trước, người chỉ sửa).
 # 3. Đo AP / recall ở FPR thấp **chia theo người**, so với ngưỡng 0,5 đang dùng trong `risk.py`.
 # 4. Hiệu chỉnh ngưỡng từng lớp; tuỳ chọn tinh chỉnh YOLO bằng nhãn giả đã được người xác nhận.
@@ -66,7 +66,7 @@ SEED = 0
 FRAMES_PER_SUBJECT = 40    # 24 người × 40 = 960 khung; giảm xuống 10 để chạy thử
 FRAME_EVERY_S = 7.0        # nhịp lấy khung; production gửi khung mẫu ~2 s; ở đây thưa hơn để đỡ gắn nhãn
 WIDTH = 320                # đúng kích thước trình duyệt gửi lên
-JPEG_Q = 70                # đúng chất lượng của blurredFrame
+JPEG_Q = 70                # đúng chất lượng của cameraFrame (face.ts)
 TEST_SUBJECTS = 8          # số người để dành cho tập kiểm tra (chia theo NGƯỜI, không theo khung)
 REQUIRE_ALL_SUBJECTS = True   # dừng nếu không đủ 24 người — tải thiếu là số liệu vô nghĩa
 SUBJECTS_EXPECTED = 24
@@ -137,8 +137,8 @@ RULE_THR = 0.5   # ngưỡng đang dùng trong backend/app/services/risk.py cho 
 # Chỉ dùng **webcam** (`*1.avi`) — đúng camera mà ExamGuard có. OEP còn một `wearcam` gắn trên kính, hệ thống thật
 # không có nên bỏ.
 #
-# Mỗi khung đi qua `eg_common.browser_frame`: thu nhỏ còn 320 px → **pixel hóa mặt thành khối 6×8** (hộp mặt nới
-# 1,5×1,7, phát hiện bằng BlazeFace short-range như trình duyệt) → nén JPEG chất lượng 70 → giải nén lại. Đây đúng
+# Mỗi khung đi qua `eg_common.browser_frame`: thu nhỏ còn 320 px (từ 12/2026 **không** làm mờ mặt; hộp mặt
+# BlazeFace short-range vẫn dò để vẽ bằng chứng; `blur_faces=True` để tái lập bản cũ) → nén JPEG chất lượng 70 → giải nén lại. Đây đúng
 # là bức ảnh mà server nhìn thấy, không phải ảnh sạch.
 #
 # Khung được lấy ở các mốc **cách đều `FRAME_EVERY_S` giây** (tiền định, có seed) thay vì ngẫu nhiên 5–10 s như
@@ -384,7 +384,7 @@ print(f"Đã có dự đoán cho {len(preds)} khung.")
 # Quy ước gắn nhãn — **thống nhất trước khi bắt đầu**, ghi lại khi viết bài:
 # - `obj_phone`: có điện thoại/thiết bị cầm tay **nhìn thấy được trong khung**, dù đang dùng hay chỉ nằm trên bàn.
 # - `obj_book`: sách, vở, tờ giấy có chữ. Giấy trắng để nháp **cũng tính** (server không phân biệt được).
-# - `obj_headphone`: tai nghe trên đầu hoặc trong tai, nếu **nhìn thấy** — nhớ là vùng mặt đã bị pixel hóa 6×8,
+# - `obj_headphone`: tai nghe trên đầu hoặc trong tai, nếu **nhìn thấy** — nếu chạy chế độ cũ `blur_faces=True` thì vùng mặt bị pixel hóa 6×8,
 #   nên tai nghe nhỏ thường **không** nhìn thấy; lúc đó gắn nhãn 0 và đó chính là giới hạn của hệ thống, không
 #   phải lỗi gắn nhãn.
 # - `obj_screen`: màn hình/laptop/tablet thứ hai trong khung.
@@ -711,7 +711,7 @@ print("=== 09 · Vật thể trên OEP ===")
 print(f"Nền tảng: {'Kaggle' if ON_KAGGLE else 'Colab'} | dấu vân tay lấy khung: {SAMP_SIG}")
 print(f"Khung: {len(frames)} lấy, {len(labels)} đã gắn nhãn, {len(df)} dùng được; "
       f"{df.subject.nunique()} người (test = {sorted(test_subj)})")
-print(f"Xử lý khung: {WIDTH} px, mờ mặt 6x8, JPEG {JPEG_Q} — đúng browser_frame\n")
+print(f"Xử lý khung: {WIDTH} px, không làm mờ mặt, JPEG {JPEG_Q} — đúng browser_frame\n")
 print("Kết quả (ngưỡng hiện tại của risk.py = %.2f cho mọi lớp):" % RULE_THR)
 print(tab[tab["tập"] == "test"].to_string(index=False))
 if len(thr_tab):
@@ -724,7 +724,7 @@ Hạn chế phải nêu khi dùng số này:
 - Nhãn vật thể là NHÃN CỦA CHÚNG TA, không phải của OEP. OEP chỉ có nhãn khoảng thời gian + loại hành vi.
   Ghi rõ số người gắn nhãn và quy ước ở mục 4.
 - Nhãn ở mức khung, không phải hộp -> đo đúng cái server dùng, nhưng KHÔNG đo được chất lượng định vị.
-- Vùng mặt bị pixel hóa 6x8: tai nghe nhỏ và kính về nguyên tắc không thể thấy. Nhãn 0 cho chúng là
+- Chỉ khi chạy chế độ cũ (pixel hóa mặt 6x8): tai nghe nhỏ và kính về nguyên tắc không thể thấy. Nhãn 0 cho chúng là
   giới hạn của hệ thống, không phải sai sót gắn nhãn.
 - OEP không có phiên sạch -> không suy ra được báo nhầm mức PHIÊN, nên không dùng số ở đây để đổi
   TIER_THRESHOLDS.

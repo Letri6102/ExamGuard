@@ -67,6 +67,8 @@ class Exam(Base):
     use_variants: Mapped[bool] = mapped_column(Boolean, default=True)
     allow_back: Mapped[bool] = mapped_column(Boolean, default=True)
     require_facereg: Mapped[bool] = mapped_column(Boolean, default=True)
+    # ai biết mã kỳ thi cũng vào được bằng họ tên (tự cấp số báo danh) — để thử luồng thí sinh, mặc định tắt
+    open_join: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # tính năng AI bật/tắt (services/ai_features.py); chỉ lưu khóa đã đặt, khóa thiếu = mặc định
     ai_features_json: Mapped[str] = mapped_column(Text, default="{}", server_default="{}")
     status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | open | closed
@@ -120,6 +122,8 @@ class Attempt(Base):
     risk_peak: Mapped[float] = mapped_column(Float, default=0.0)
     flagged: Mapped[bool] = mapped_column(Boolean, default=False)
     review_sample: Mapped[bool] = mapped_column(Boolean, default=False)
+    # lúc thí sinh tích "đồng ý ghi hình + ghi âm làm bằng chứng" (bắt buộc khi kỳ thi bật clip); None = chưa đồng ý
+    consent_at: Mapped[float | None] = mapped_column(Float, nullable=True)
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[float] = mapped_column(Float, default=now)
 
@@ -191,7 +195,8 @@ class Flag(Base):
     end_t: Mapped[float] = mapped_column(Float)
     score: Mapped[float] = mapped_column(Float)
     reasons_json: Mapped[str] = mapped_column(Text, default="[]")
-    evidence_json: Mapped[str] = mapped_column(Text, default="[]")  # tên file khung mờ mặt (nếu giữ bằng chứng)
+    evidence_json: Mapped[str] = mapped_column(Text, default="[]")  # tên file khung camera làm bằng chứng (rõ mặt)
+    clips_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")  # đoạn clip video + âm thanh (.webm)
     status: Mapped[str] = mapped_column(String(16), default="open")  # open | confirmed | dismissed
     reviewer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     note: Mapped[str] = mapped_column(Text, default="")

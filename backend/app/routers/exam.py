@@ -5,7 +5,6 @@ import base64
 import binascii
 import json
 import random
-import re
 import time
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
@@ -17,9 +16,8 @@ from .. import db as dbmod
 from ..db import get_db
 from ..models import Answer, Attempt, Candidate, Exam, IdentityCheck, PaperItem, Question, Registration, SessionEvent
 from ..security import current_attempt, decode_token
-from ..services import ai_features
+from ..services import ai_features, clips
 from ..services.facereg import FaceRegError
-from ..services.pipeline import VIDEO_WHY, clip_dir
 from ..services.paper import generate_paper, grade, render_item, to_original
 
 router = APIRouter(prefix="/api/exam", tags=["exam"])
@@ -74,11 +72,12 @@ def state(request: Request, att: Attempt = Depends(current_attempt), db: Session
         "reverify": {"min": request.app.state.settings.reverify_min_seconds,
                      "max": request.app.state.settings.reverify_max_seconds},
         "ai_features": feats,
+        # clip bằng chứng: kỳ thi bật thì thí sinh phải đồng ý trước khi bắt đầu; máy chỉ ghi khi đã đồng ý
+        "recording": {"required": feats["clips"], "consented": att.consent_at is not None},
         "warnings": {"enabled": request.app.state.settings.candidate_warnings and feats["warnings"],
                      "cooldown": request.app.state.settings.warning_cooldown_seconds},
         "frame_width": getattr(request.app.state.pipeline.detector, "frame_width", 320),
         "sample_seconds": request.app.state.settings.sample_frame_seconds,
-        "video_evidence": request.app.state.settings.evidence_video == "flagged",
         "schema_version": request.app.state.settings.schema["version"],
     }
 
@@ -153,8 +152,13 @@ def facereg_skip(request: Request, att: Attempt = Depends(current_attempt), db: 
     return {"status": att.status}
 
 
+class StartIn(BaseModel):
+    consent_recording: bool = False  # tích "đồng ý ghi hình + ghi âm làm bằng chứng"
+
+
 @router.post("/start")
-def start(request: Request, att: Attempt = Depends(current_attempt), db: Session = Depends(get_db)):
+def start(request: Request, body: StartIn | None = None, att: Attempt = Depends(current_attempt),
+          db: Session = Depends(get_db)):
     exam, _, _ = _ctx(db, att)
     if att.status == "in_progress":
         return {"status": att.status, "deadline_at": att.deadline_at}
@@ -162,6 +166,11 @@ def start(request: Request, att: Attempt = Depends(current_attempt), db: Session
         raise HTTPException(409, "Cần hoàn tất kiểm tra thiết bị và xác thực khuôn mặt trước.")
     if exam.status != "open":
         raise HTTPException(403, "Kỳ thi chưa mở hoặc đã đóng.")
+    if ai_features.resolve(exam.ai_features_json)["clips"] and att.consent_at is None:
+        if not (body and body.consent_recording):
+            raise HTTPException(409, "Cần đồng ý ghi hình và ghi âm làm bằng chứng trước khi làm bài.")
+        att.consent_at = time.time()
+        db.add(SessionEvent(attempt_id=att.id, t=0.0, kind="recording_consent", detail_json="{}"))
     s = request.app.state.settings
     if not db.scalar(select(func.count()).select_from(PaperItem).where(PaperItem.attempt_id == att.id)):
         qs = [db.get(Question, x.question_id) for x in exam.questions]
@@ -259,45 +268,6 @@ def submit(request: Request, att: Attempt = Depends(current_attempt), db: Sessio
     return {"status": att.status}
 
 
-@router.post("/clip")
-async def upload_clip(request: Request, file: UploadFile = File(...), t: float = Form(0.0), why: str = Form(""),
-                      cid: str = Form(""), part: int = Form(0),
-                      att: Attempt = Depends(current_attempt), db: Session = Depends(get_db)):
-    """Nhận một đoạn video vi phạm do MÁY THÍ SINH ghi.
-
-    Server không tự quay được: trong giờ thi nó chỉ nhận đặc trưng và khung JPEG rời, không có luồng camera.
-    Đoạn này **không làm mờ mặt** — đó là chủ đích, để giám thị đối chiếu được đúng người và đúng hành vi.
-    Vì vậy nó chỉ được gửi khi có sự kiện, và mọi lần xem/tải đều ghi `AuditLog`.
-    """
-    s = request.app.state.settings
-    if s.evidence_video != "flagged":
-        raise HTTPException(404, "Kỳ thi không ghi video đoạn vi phạm.")
-    if why not in VIDEO_WHY:
-        raise HTTPException(400, "Lý do này không được ghi video.")
-    _require_in_progress(db, att)
-    exam, _, _ = _ctx(db, att)
-    if not ai_features.resolve(exam.ai_features_json)["objects"]:   # tắt hình ảnh bằng chứng thì tắt cả video
-        raise HTTPException(404, "Kỳ thi không ghi video đoạn vi phạm.")
-    exam_id = exam.id
-    folder = clip_dir(s, exam_id, att.id)
-    folder.mkdir(parents=True, exist_ok=True)
-    if sum(1 for _ in folder.glob("*.webm")) + sum(1 for _ in folder.glob("*.mp4")) >= s.clips_per_attempt:
-        raise HTTPException(429, "Đã đủ số đoạn cho phiên này.")
-    data = await file.read(s.clip_max_bytes + 1)
-    if not data:
-        raise HTTPException(400, "Đoạn rỗng.")
-    if len(data) > s.clip_max_bytes:
-        raise HTTPException(413, "Đoạn quá lớn.")
-    ext = "mp4" if (file.filename or "").endswith(".mp4") else "webm"
-    safe_cid = re.sub(r"[^A-Za-z0-9_-]+", "", cid)[:24] or "x"
-    name = f"c{safe_cid}_{max(t, 0):09.2f}_p{max(part, 0):02d}.{ext}"
-    (folder / name).write_bytes(data)
-    _event(db, att, "clip_video", {"file": name, "t": round(float(t), 1), "why": str(why)[:32], "part": int(part),
-                                   "bytes": len(data)})
-    db.commit()   # `_event` chỉ add; không commit ở đây thì file nằm trên đĩa mà không ai tìm ra
-    return {"ok": True, "name": name}
-
-
 @router.post("/reverify")
 async def reverify(request: Request, image: UploadFile = File(...), reason: str = Form("periodic"),
                    att: Attempt = Depends(current_attempt), db: Session = Depends(get_db)):
@@ -320,6 +290,28 @@ async def reverify(request: Request, image: UploadFile = File(...), reason: str 
     db.commit()
     request.app.state.pipeline.on_identity(att.id, res["status"], res.get("score"))
     return {"status": res["status"], "next_in": nxt}
+
+
+@router.post("/clip")
+async def upload_clip(request: Request, file: UploadFile = File(...), meta: str = Form("{}"),
+                      att: Attempt = Depends(current_attempt), db: Session = Depends(get_db)):
+    """Một đoạn clip (WebM, video + âm thanh nếu bật) máy thí sinh cắt quanh sự kiện từ bộ đệm vòng của nó.
+    Chỉ nhận khi đang làm bài, thí sinh đã đồng ý ghi hình và kỳ thi bật clip; server chỉ giữ lâu dài nếu có cờ."""
+    _require_in_progress(db, att)
+    if att.consent_at is None:
+        raise HTTPException(403, "Thí sinh chưa đồng ý ghi hình.")
+    data = await file.read(clips.MAX_BYTES + 1)
+    if len(data) > clips.MAX_BYTES:
+        raise HTTPException(413, "Đoạn clip quá lớn.")
+    if not data or not (file.content_type or "").startswith(("video/", "audio/", "application/octet-stream")):
+        raise HTTPException(415, "Không phải đoạn clip.")
+    try:
+        raw = json.loads(meta)
+    except ValueError:
+        raw = {}
+    ok = await request.app.state.pipeline.ingest_clip(att.id, data, clips.clean_meta(raw if isinstance(raw, dict) else {}))
+    del data
+    return {"ok": ok}
 
 
 class TelemetryIn(BaseModel):

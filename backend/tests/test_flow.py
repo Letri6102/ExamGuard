@@ -12,6 +12,9 @@ from sqlalchemy import select
 from conftest import wait_for
 
 
+CONSENT = {"consent_recording": True}
+
+
 def admin_headers(c):
     r = c.post("/api/auth/login", json={"username": "admin", "password": "admin-pass-123"})
     assert r.status_code == 200, r.text
@@ -86,8 +89,11 @@ def test_full_flow(client):
     r = c.post("/api/exam/facereg/callback", json={"ftoken": "tok-sv1-abc"}, headers=CH).json()
     assert r["status"] == "verified"
 
-    # --- bắt đầu, lấy đề, trả lời đúng hết phần trắc nghiệm/số
-    assert c.post("/api/exam/start", headers=CH).json()["status"] == "in_progress"
+    # --- bắt đầu (kỳ thi bật clip bằng chứng: phải đồng ý ghi hình), lấy đề, trả lời đúng hết phần trắc nghiệm/số
+    assert c.get("/api/exam/state", headers=CH).json()["recording"] == {"required": True, "consented": False}
+    assert c.post("/api/exam/start", headers=CH).status_code == 409
+    assert c.post("/api/exam/start", json=CONSENT, headers=CH).json()["status"] == "in_progress"
+    assert c.get("/api/exam/state", headers=CH).json()["recording"]["consented"] is True
     from app import db as dbmod
     from app.models import Attempt, PaperItem, Question
 
@@ -158,27 +164,9 @@ def test_full_flow(client):
     assert [m["name"] for m in meta] == flag["evidence"]
     assert meta[0]["t"] == 6.0 and meta[0]["why"] == "multi_face" and meta[0]["detections"] == []
     assert meta[0]["faces"] == [[0.1, 0.2, 0.3, 0.4], [0.0, 0.5, 0.5, 0.5]]
-    # --- video đoạn vi phạm: MÁY THÍ SINH ghi rồi tải lên; server chỉ nhận, lưu, phục vụ lại
-    up = c.post("/api/exam/clip", files={"file": ("clip.webm", b"\x1a\x45\xdf\xa3fake-webm", "video/webm")},
-                data={"t": "12.5", "why": "PHONE", "cid": "w6-1", "part": "0"}, headers=CH)
-    assert up.status_code == 200, up.text
-    clip_name = up.json()["name"]
-    # sự kiện trình duyệt (rời tab, thoát toàn màn hình...) KHÔNG được kèm video: camera không thấy gì thêm
-    bad = c.post("/api/exam/clip", files={"file": ("clip.webm", b"webm-gia", "video/webm")},
-                 data={"t": "13", "why": "TAB_AWAY", "cid": "w6-2", "part": "0"}, headers=CH)
-    assert bad.status_code == 400, "rời tab thì không được ghi video"
-
-    clips = c.get(f"/api/proctor/attempts/{row['id']}/clips", headers=H).json()
-    assert [x["file"] for x in clips] == [clip_name] and clips[0]["why"] == "PHONE"
-    vid = c.get(f"/api/proctor/attempts/{row['id']}/clips/{clip_name}", headers=H)
-    assert vid.status_code == 200 and vid.headers["content-type"] == "video/webm"
-    assert c.get(f"/api/proctor/attempts/{row['id']}/clips/khong-co.webm", headers=H).status_code == 404
-    assert any(a["action"] == "view_clip" for a in c.get("/api/admin/audit", headers=H).json())
-
-    # --- kho bằng chứng theo kỳ thi: thí sinh này phải có mặt, kèm số lần từng mã cảnh báo
-    arch = c.get(f"/api/proctor/exams/{exam_id}/evidence", headers=H).json()
-    me = next(r for r in arch if r["id"] == row["id"])
-    assert me["frames"] == len(flag["evidence"]) and me["flags"] and me["warning_total"] >= 0
+    # --- clip bằng chứng (video + tiếng): cờ đang mở nên gắn thẳng vào cờ
+    assert _clip(c, CH, 8, why="PHONE").json() == {"ok": True}
+    clip_name = wait_for(lambda: c.get(f"/api/proctor/attempts/{row['id']}", headers=H).json()["flags"][0]["clips"])[0]
 
     # --- tải .zip: có đủ khung, có manifest và ghi chú, không lộ họ tên
     import zipfile
@@ -192,15 +180,23 @@ def test_full_flow(client):
     assert man["stats"]["frames"] == len(flag["evidence"]) and man["stats"]["missing"] == 0
     assert man["attempts"][0]["candidate_code"] == "SV1" and "Nguyễn" not in zf.read("manifest.json").decode()
     note = zf.read("DOC_TRUOC_KHI_DUNG.txt").decode("utf-8")
-    assert "pixel\r\n   hóa ngay trên máy thí sinh" in note and "KHÔNG làm mờ mặt" in note
-    assert "Âm thanh KHÔNG BAO GIỜ rời khỏi máy" in note
+    assert "KHÔNG làm mờ mặt" in note and "CÓ TIẾNG" in note
     assert sum(1 for n in zf.namelist() if n.endswith(".jpg")) == len(flag["evidence"])
-    assert any(n.endswith(".webm") for n in zf.namelist()), "gói phải có cả video đoạn vi phạm"
-    assert man["stats"]["clips"] == 1 and man["attempts"][0]["clips"][0]["why"] == "PHONE"
+    assert [n.rsplit("/", 2)[1:] for n in zf.namelist() if n.endswith(".webm")] == [["video", clip_name]]
+    assert man["stats"]["clips"] == 1 and man["attempts"][0]["flags"][0]["clips"][0]["why"] == "PHONE"
     assert c.get(f"/api/proctor/flags/{flag['id']}/evidence.zip", headers=H).status_code == 200
     assert c.get(f"/api/proctor/exams/{exam_id}/evidence.zip", headers=H).status_code == 200
     assert any(a["action"] == "export_evidence" for a in c.get("/api/admin/audit", headers=H).json())
 
+    # hồ sơ bằng chứng: kỳ thi -> thí sinh (người có cờ lên đầu, kèm lý do, sự kiện, khung, lần mặt không khớp)
+    ex = next(e for e in c.get("/api/proctor/evidence/exams", headers=H).json() if e["id"] == exam_id)
+    assert ex["flags"] == 1 and ex["flagged_attempts"] == 1 and ex["evidence_frames"] == len(flag["evidence"]) and ex["attempts"] == 1
+    ev = c.get(f"/api/proctor/evidence/exams/{exam_id}", headers=H).json()
+    sv1 = ev["candidates"][0]
+    assert ev["exam"]["code"] == "T1" and sv1["candidate_code"] == "SV1" and sv1["flags_open"] == 1
+    assert sv1["evidence_frames"] == len(flag["evidence"]) and sv1["id_mismatch"] == 1 and sv1["evidence_clips"] == 1
+    assert any("Rời tab" in label for label, _ in sv1["top_reasons"])
+    assert c.get("/api/proctor/evidence/exams/999999", headers=H).status_code == 404
     c.post(f"/api/proctor/flags/{flag['id']}/review", json={"status": "confirmed", "note": "đã xem"}, headers=H)
     audit = c.get("/api/admin/audit", headers=H).json()
     assert any(a["action"] == "view_evidence" for a in audit)
@@ -238,7 +234,7 @@ def test_full_flow(client):
     CH2, _ = candidate_login(c, "SV2", roster["SV2"])
     c.fr["tokens"]["tok-sv2-xyz"] = {"candidate_code": "SV2", "exam_code": "T1", "final_status": "ACCEPT", "checkin_id": 2, "score": 0.9}
     c.post("/api/exam/facereg/callback", json={"ftoken": "tok-sv2-xyz"}, headers=CH2)
-    c.post("/api/exam/start", headers=CH2)
+    c.post("/api/exam/start", json=CONSENT, headers=CH2)
     with dbmod.SessionLocal() as db:
         from app.services.paper import render_item
         att1 = db.scalars(select(Attempt).order_by(Attempt.id)).first()
@@ -250,15 +246,21 @@ def test_full_flow(client):
     assert res["content_ranking"][0]["candidate_code"] == "SV1"
 
 
-def test_proctor_cannot_use_admin_api(client):
+def test_staff_accounts_share_permissions(client):
+    """Một vai trò cán bộ chung: tài khoản giám thị cũ cũng quản trị được; thí sinh và người lạ thì không."""
     c = client
     H = admin_headers(c)
     c.post("/api/admin/users", json={"username": "gt1", "password": "matkhau123", "role": "proctor"}, headers=H)
+    c.post("/api/admin/users", json={"username": "cb2", "password": "matkhau123"}, headers=H)  # không cần chọn vai trò
     r = c.post("/api/auth/login", json={"username": "gt1", "password": "matkhau123"})
     PH = {"Authorization": "Bearer " + r.json()["token"]}
-    assert c.get("/api/admin/questions", headers=PH).status_code == 403
+    assert c.get("/api/admin/questions", headers=PH).status_code == 200
+    assert c.post("/api/admin/exams", json={"code": "GT1", "title": "Giám thị tạo"}, headers=PH).status_code == 200
+    assert c.get("/api/admin/audit", headers=PH).status_code == 200
+    assert c.post("/api/auth/login", json={"username": "cb2", "password": "matkhau123"}).status_code == 200
     assert c.get("/api/proctor/exams", headers=PH).status_code == 200
     assert c.get("/api/proctor/exams").status_code == 401
+    assert c.get("/api/admin/questions").status_code == 401
 
 
 def test_optional_facereg_skip(client, monkeypatch):
@@ -267,29 +269,15 @@ def test_optional_facereg_skip(client, monkeypatch):
     exam_id, roster = setup_exam(c, H, require_facereg=False)
     CH, _ = candidate_login(c, "SV2", roster["SV2"])
     assert c.post("/api/exam/facereg/skip", headers=CH).json()["status"] == "verified"
-    assert c.post("/api/exam/start", headers=CH).status_code == 200
+    assert c.post("/api/exam/start", json=CONSENT, headers=CH).status_code == 200
 
 
 def _start_candidate(c, H, code="SV1"):
     exam_id, roster = setup_exam(c, H, require_facereg=False)
     CH, tok = candidate_login(c, code, roster[code])
     c.post("/api/exam/facereg/skip", headers=CH)
-    c.post("/api/exam/start", headers=CH)
+    c.post("/api/exam/start", json=CONSENT, headers=CH)
     return exam_id, CH, tok
-
-
-def test_clip_refused_when_objects_off(client):
-    """Kỳ thi tắt hình ảnh bằng chứng thì video không mờ mặt cũng phải bị từ chối ở server."""
-    c = client
-    H = admin_headers(c)
-    exam_id, CH, _ = _start_candidate(c, H)
-
-    def send():
-        return c.post("/api/exam/clip", files={"file": ("clip.webm", b"webm", "video/webm")},
-                      data={"t": "5", "why": "no_face", "cid": "w1-1", "part": "0"}, headers=CH).status_code
-    assert send() == 200
-    c.put(f"/api/admin/exams/{exam_id}/ai-features", json={"objects": False}, headers=H)
-    assert send() == 404
 
 
 def _recv_until(ws, pred, limit=10):
@@ -453,3 +441,96 @@ def test_devtest_camera(client):
     client.app.state.settings.dev_quick_login = False  # thi thật: cả nhóm API biến mất
     assert client.get("/api/dev/info").status_code == 404
     assert client.post("/api/dev/detect", content=jpg).status_code == 404
+def test_open_join(client):
+    """Kỳ thi bật "cho phép bất kỳ ai tham gia": vào bằng mã kỳ thi + họ tên, tự cấp số báo danh và mã dự thi."""
+    c = client
+    H = admin_headers(c)
+    exam_id, _ = setup_exam(c, H, require_facereg=False)  # T1, đang mở, open_join mặc định tắt
+    join = lambda **kw: c.post("/api/auth/join", json={"exam_code": "t1", "full_name": "  Lê   Văn  Khách ", **kw})
+    assert join().status_code == 403
+
+    ex = next(e for e in c.get("/api/admin/exams", headers=H).json() if e["id"] == exam_id)
+    body = {k: ex[k] for k in ("code", "title", "duration_minutes", "per_question_seconds", "shuffle_questions",
+                               "shuffle_options", "use_variants", "allow_back", "require_facereg")}
+    r = c.put(f"/api/admin/exams/{exam_id}", json={**body, "open_join": True}, headers=H).json()
+    assert r["open_join"] is True and r["ai_features"]["face"] is True  # sửa cài đặt không làm mất cấu hình AI
+
+    j = join().json()
+    assert j["candidate"]["code"].startswith("KHACH-") and j["candidate"]["full_name"] == "Lê Văn Khách"
+    CH = {"Authorization": "Bearer " + j["token"]}
+    assert c.get("/api/exam/state", headers=CH).json()["attempt"]["status"] == "precheck"
+    # đăng nhập lại bằng số báo danh + mã dự thi được cấp
+    again = c.post("/api/auth/candidate-login", json={"exam_code": "T1", "candidate_code": j["candidate"]["code"],
+                                                      "access_code": j["access_code"]})
+    assert again.status_code == 200 and again.json()["attempt"]["id"] == j["attempt"]["id"]
+    assert join(full_name="A").status_code == 422  # họ tên quá ngắn
+
+    c.post(f"/api/admin/exams/{exam_id}/status", json={"status": "draft"}, headers=H)
+    assert join().status_code == 403  # kỳ thi chưa mở
+    assert any(a["action"] == "open_join" for a in c.get("/api/admin/audit", headers=H).json())
+
+
+WEBM = b"\x1aE\xdf\xa3" + b"\x00" * 200  # đủ để server nhận như một đoạn WebM (server không giải mã video)
+
+
+def _clip(c, CH, t0, why="head_away", clip_id="c1", seq=0, data=WEBM, mime="video/webm"):
+    meta = {"clip_id": clip_id, "seq": seq, "t0": t0, "t1": t0 + 4, "why": why, "audio": True,
+            "faces": [[t0 + 1, [[0.3, 0.2, 0.2, 0.3], [2, "x"]]], ["bad"]]}
+    return c.post("/api/exam/clip", files={"file": ("s.webm", data, mime)}, data={"meta": json.dumps(meta)}, headers=CH)
+
+
+def test_evidence_clips(client):
+    """Clip video + âm thanh: tới trước cờ thì giữ tạm, cờ tạo ra thì gắn vào; tới khi cờ đang mở thì gắn thẳng."""
+    c = client
+    H = admin_headers(c)
+    exam_id, CH, tok = _start_candidate(c, H)
+    pipe = c.app.state.pipeline
+    attempt_id = c.get(f"/api/proctor/exams/{exam_id}/attempts", headers=H).json()[0]["id"]
+
+    assert _clip(c, CH, 0, data=b"x" * 3_000_001).status_code == 413
+    assert _clip(c, CH, 0, mime="text/plain").status_code == 415
+    assert _clip(c, CH, 0).json() == {"ok": True}           # chưa có cờ: giữ tạm, chưa phải bằng chứng
+    state = pipe.states[attempt_id]
+    assert len(state.clips_pending) == 1 and state.clips_pending[0].path.exists()
+
+    with c.websocket_connect(f"/ws/exam?token={tok}") as ws:
+        ws.send_json({"type": "windows", "windows": [window(i) for i in range(3)]})
+        _recv_until(ws, lambda m: m["type"] == "ack")
+        ws.send_json({"type": "windows", "windows": [window(3, hidden_sec=2, tab_switches=1, chars_after_return=45,
+                                                            paste_attempts=1)]})
+        # cờ mới -> server bảo máy thí sinh cắt clip (bộ đệm vòng còn 10 giây trước đó)
+        assert _recv_until(ws, lambda m: m["type"] == "clip")["why"] == "FLAGGED"
+    flag = wait_for(lambda: next((f for f in c.get(f"/api/proctor/attempts/{attempt_id}", headers=H).json()["flags"]
+                                  if f["clips"]), None))
+    assert len(flag["clips"]) == 1 and not state.clips_pending  # đoạn tạm đã chuyển vào bằng chứng của cờ
+
+    assert _clip(c, CH, 8, seq=1).json() == {"ok": True}      # cờ đang mở: gắn thẳng
+    clips = wait_for(lambda: (lambda l: l if len(l) == 2 else None)(c.get(f"/api/proctor/flags/{flag['id']}/clips", headers=H).json()))
+    assert [m["t0"] for m in clips] == [0, 8] and clips[0]["why"] == "head_away" and clips[0]["audio"] is True
+    assert clips[0]["faces"] == [[1.0, [[0.3, 0.2, 0.2, 0.3]]]]  # hộp hỏng / mục hỏng bị bỏ
+
+    v = c.get(f"/api/proctor/flags/{flag['id']}/clips/{clips[0]['name']}", headers=H)
+    assert v.status_code == 200 and v.headers["content-type"] == "video/webm" and v.content == WEBM
+    assert c.get(f"/api/proctor/flags/{flag['id']}/clips/..%2Fx.webm", headers=H).status_code == 404
+    assert any(a["action"] == "view_evidence_clip" for a in c.get("/api/admin/audit", headers=H).json())
+    ev = c.get(f"/api/proctor/evidence/exams/{exam_id}", headers=H).json()["candidates"][0]
+    assert ev["evidence_clips"] == 2
+
+    # file ghi trước khi xếp theo kỳ thi nằm ở evidence/attempt_<id>/: vẫn phải xem được
+    from app.services.clips import evidence_folder
+    s = c.app.state.settings
+    old = evidence_folder(s, None, attempt_id)
+    old.mkdir(parents=True)
+    (evidence_folder(s, exam_id, attempt_id) / clips[0]["name"]).rename(old / clips[0]["name"])
+    assert c.get(f"/api/proctor/flags/{flag['id']}/clips/{clips[0]['name']}", headers=H).status_code == 200
+
+    # kỳ thi tắt clip: server không nhận; thí sinh chưa đồng ý: bị chặn
+    c.put(f"/api/admin/exams/{exam_id}/ai-features", json={"clips": False}, headers=H)
+    assert _clip(c, CH, 20).json() == {"ok": False}
+    c.put(f"/api/admin/exams/{exam_id}/ai-features", json={"clips": True}, headers=H)
+    from app import db as dbmod
+    from app.models import Attempt
+    with dbmod.SessionLocal() as db:
+        db.get(Attempt, attempt_id).consent_at = None
+        db.commit()
+    assert _clip(c, CH, 24).status_code == 403

@@ -67,13 +67,9 @@ def current_user(request: Request, authorization: str = Header(""), db: Session 
     return user
 
 
-def require_admin(user: User = Depends(current_user)) -> User:
-    if user.role != "admin":
-        raise HTTPException(403, "Chỉ quản trị viên được thực hiện.")
-    return user
-
-
 def require_staff(user: User = Depends(current_user)) -> User:
+    """Mọi tài khoản cán bộ có cùng quyền: theo dõi, rà soát, xem bằng chứng, quản trị kỳ thi/đề/tài khoản, truy vết lộ đề.
+    Cột `User.role` (admin/proctor) chỉ còn để hiển thị và tương thích dữ liệu cũ, không dùng để phân quyền."""
     return user
 
 

@@ -1,4 +1,4 @@
-/** Dò mặt BlazeFace (MediaPipe Tasks, WASM tự phục vụ ở /mediapipe/wasm) + làm mờ mặt + cắt ảnh mặt. */
+/** Dò mặt BlazeFace (MediaPipe Tasks, WASM tự phục vụ ở /mediapipe/wasm) + chụp khung camera + cắt ảnh mặt. */
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
 import { headPose, mergeFaces, type FaceBox, type Pt } from "./features";
 
@@ -58,34 +58,17 @@ export class FaceTracker {
 
 export const pose = (f: Face) => headPose(f.kps);
 
-/** Khung 320px, mặt được làm mờ (pixel hóa + blur) — chỉ khung này được gửi cho YOLO ở server. */
-export function blurredFrame(video: HTMLVideoElement, faces: Face[], width = 320): Promise<Blob | null> {
+/**
+ * Khung 320 px gửi cho YOLO ở server và làm ảnh bằng chứng khi có cờ. KHÔNG làm mờ mặt (bỏ từ 12/2026 để giám thị
+ * xác nhận được hành vi); hộp khuôn mặt được gửi kèm riêng để vẽ lên ảnh bằng chứng.
+ */
+export function cameraFrame(video: HTMLVideoElement, width = 320): Promise<Blob | null> {
   const W = width;
   const H = Math.round((video.videoHeight / video.videoWidth) * W) || 240;
   const c = document.createElement("canvas");
   c.width = W;
   c.height = H;
-  const ctx = c.getContext("2d")!;
-  ctx.drawImage(video, 0, 0, W, H);
-  const tiny = document.createElement("canvas");
-  for (const f of faces.flatMap((x): FaceBox[] => [x, ...(x.dup ?? [])])) { // gồm cả hộp trùng đã gộp
-    const cx = (f.x + f.w / 2) * W;
-    const cy = (f.y + f.h / 2) * H;
-    const w = f.w * W * 1.5;
-    const h = f.h * H * 1.7;
-    const x0 = Math.max(0, cx - w / 2);
-    const y0 = Math.max(0, cy - h / 2);
-    const ww = Math.min(W - x0, w);
-    const hh = Math.min(H - y0, h);
-    if (ww <= 0 || hh <= 0) continue;
-    tiny.width = 6;
-    tiny.height = 8;
-    const t = tiny.getContext("2d")!;
-    t.drawImage(c, x0, y0, ww, hh, 0, 0, 6, 8);
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(tiny, 0, 0, 6, 8, x0, y0, ww, hh);
-    ctx.imageSmoothingEnabled = true;
-  }
+  c.getContext("2d")!.drawImage(video, 0, 0, W, H);
   return new Promise((res) => c.toBlob(res, "image/jpeg", 0.7));
 }
 

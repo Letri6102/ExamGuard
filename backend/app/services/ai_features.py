@@ -21,9 +21,12 @@ AI_FEATURES: list[tuple[str, str, str, bool]] = [
     ("keystroke", "Nhịp gõ phím",
      "Đặc trưng nhịp gõ đã chuẩn hóa và thêm nhiễu trên máy — không gửi nội dung phím.", True),
     ("objects", "Phát hiện vật thể (YOLO)",
-     "Gửi ảnh 320 px đã làm mờ mặt để tìm điện thoại, sách, tai nghe, người thứ hai, màn hình phụ. "
-     "Khi có vi phạm camera thấy được, gửi thêm video khoảng 10 giây trước và sau, KHÔNG làm mờ mặt. "
-     "Tắt thì không có cả ảnh lẫn video bằng chứng.", True),
+     "Gửi ảnh camera 320 px (không làm mờ mặt) để tìm điện thoại, sách, tai nghe, người thứ hai, màn hình phụ. "
+     "Tắt thì cũng không có ảnh bằng chứng khi gắn cờ.", True),
+    ("clips", "Ghi clip bằng chứng (video + âm thanh)",
+     "Máy thí sinh ghi liên tục vào bộ đệm 15 giây (không gửi); khi có sự kiện — nhất là không tập trung vào màn hình — "
+     "gửi đoạn 10 giây trước + 10 giây sau. Chỉ lưu khi bị gắn cờ. Thí sinh phải đồng ý trước khi làm bài; "
+     "tắt \"Phát hiện giọng nói\" thì clip không có tiếng.", True),
     ("reverify", "Xác thực lại khuôn mặt",
      "Định kỳ gửi ảnh crop khuôn mặt sang FaceReg để kiểm tra đúng người (cần FaceReg).", True),
     ("fusion", "Mô hình hợp nhất AI",

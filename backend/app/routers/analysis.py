@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Answer, Attempt, Candidate, Exam, PaperItem, Question, Registration, User
-from ..security import audit, require_admin, require_staff
+from ..security import audit, require_staff
 from ..services import collusion
 from ..services.paper import find_watermarks, render_item, trace_leak
 
@@ -50,7 +50,7 @@ class LeakIn(BaseModel):
 
 
 @router.post("/exams/{exam_id}/leak-trace")
-def leak_trace(exam_id: int, body: LeakIn, request: Request, user: User = Depends(require_admin),
+def leak_trace(exam_id: int, body: LeakIn, request: Request, user: User = Depends(require_staff),
                db: Session = Depends(get_db)):
     """Từ ảnh chụp đã OCR / bản chép đề bị lộ -> watermark + dấu vân tay nội dung -> thí sinh khả nghi."""
     exam = db.get(Exam, exam_id)

@@ -127,6 +127,42 @@ def dev_login(body: DevLoginIn, request: Request, db: Session = Depends(get_db))
             "candidate": {"code": cand.code, "full_name": cand.full_name}}
 
 
+class JoinIn(BaseModel):
+    exam_code: str = Field(..., max_length=64)
+    full_name: str = Field(..., min_length=2, max_length=128)
+
+
+@router.post("/join")
+def open_join(body: JoinIn, request: Request, db: Session = Depends(get_db)):
+    """Tham gia tự do: chỉ với kỳ thi đang mở VÀ được quản trị bật `open_join`. Tự tạo thí sinh (số báo danh
+    KHACH-xxxxx), đăng ký và phiên thi; trả kèm số báo danh + mã dự thi để thí sinh đăng nhập lại được."""
+    exam = db.scalar(select(Exam).where(func.upper(Exam.code) == body.exam_code.strip().upper()))
+    if not exam or not exam.open_join:
+        raise HTTPException(403, "Kỳ thi này không cho tham gia tự do. Hãy đăng nhập bằng số báo danh và mã dự thi.")
+    if exam.status != "open":
+        raise HTTPException(403, "Kỳ thi chưa mở hoặc đã đóng.")
+    name = " ".join(body.full_name.split())
+    for _ in range(10):
+        code = "KHACH-" + random_code(5)
+        if not db.scalar(select(Candidate.id).where(Candidate.code == code)):
+            break
+    else:
+        raise HTTPException(500, "Không cấp được số báo danh.")
+    cand = Candidate(code=code, full_name=name)
+    db.add(cand)
+    db.flush()
+    reg = Registration(exam_id=exam.id, candidate_id=cand.id, access_code=random_code(6))
+    db.add(reg)
+    db.commit()
+    att = new_attempt(db, reg)
+    audit(db, request, None, "open_join", f"attempt:{att.id}", f"{exam.code}/{code} {name}"[:200])
+    s = request.app.state.settings
+    ttl = (exam.duration_minutes + 120) * 60
+    return {"token": make_token(s.secret_key, str(att.id), "candidate", ttl),
+            "attempt": {"id": att.id, "status": att.status}, "exam": {"code": exam.code, "title": exam.title},
+            "candidate": {"code": cand.code, "full_name": cand.full_name}, "access_code": reg.access_code}
+
+
 @router.post("/candidate-login")
 def candidate_login(body: CandidateLoginIn, request: Request, db: Session = Depends(get_db)):
     row = db.execute(

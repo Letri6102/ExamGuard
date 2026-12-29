@@ -1,4 +1,4 @@
-"""YOLO (ONNX, xuất bằng Ultralytics) trên khung hình ĐÃ LÀM MỜ MẶT gửi từ máy thí sinh.
+"""YOLO (ONNX, xuất bằng Ultralytics) trên khung camera 320 px gửi từ máy thí sinh (không làm mờ mặt từ 12/2026).
 
 `predict` trả xác suất theo nhóm (điện thoại, sách, tai nghe, người thứ hai, màn hình phụ) — thứ duy nhất pipeline
 chấm rủi ro dùng. `detect` trả thêm các hộp phát hiện (tọa độ chuẩn hóa theo ảnh gốc) để vẽ lên khung bằng chứng cho

@@ -62,12 +62,7 @@ class Settings:
     flag_threshold: float           # điểm rủi ro (0..100) để gắn cờ
     tier_thresholds: dict[str, float]
     review_sample_rate: float       # tỉ lệ phiên KHÔNG bị gắn cờ được đưa vào mẫu rà soát ngẫu nhiên
-    evidence_frames: str            # none | flagged: giữ khung mờ mặt của chùm sự kiện khi có cờ
-    # Video đoạn vi phạm. "off" = không nhận; "flagged" = máy thí sinh gửi khi có sự kiện.
-    # KHÁC khung JPEG ở một điểm quan trọng: video KHÔNG làm mờ mặt — xem ghi chú ở CLAUDE.md.
-    evidence_video: str
-    clip_max_bytes: int             # mỗi đoạn tối đa bao nhiêu byte
-    clips_per_attempt: int          # trần số đoạn một phiên, để một phiên hỏng không ăn hết đĩa
+    evidence_frames: str            # none | flagged: giữ khung chùm sự kiện (rõ mặt) khi có cờ
     evidence_retention_days: int
     sample_frame_seconds: float     # máy thí sinh gửi khung mẫu trung bình bao lâu một lần (tải YOLO tỉ lệ nghịch)
     reverify_min_seconds: int
@@ -155,9 +150,6 @@ def load_settings() -> Settings:
         tier_thresholds=tiers,
         review_sample_rate=_env("REVIEW_SAMPLE_RATE", 0.05, float),
         evidence_frames=_env("EVIDENCE_FRAMES", "flagged"),
-        evidence_video=_env("EVIDENCE_VIDEO", "flagged"),
-        clip_max_bytes=_env("CLIP_MAX_BYTES", 8 * 1024 * 1024, int),
-        clips_per_attempt=_env("CLIPS_PER_ATTEMPT", 60, int),
         evidence_retention_days=_env("EVIDENCE_RETENTION_DAYS", 30, int),
         sample_frame_seconds=min(max(_env("SAMPLE_FRAME_SECONDS", 2.0, float), 1.0), 15.0),
         reverify_min_seconds=_env("REVERIFY_MIN_SECONDS", 60, int),

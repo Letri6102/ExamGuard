@@ -69,9 +69,7 @@ export class Transport {
         const msg = JSON.parse(m.data);
         if (msg.type === "ack") this.ackUpTo(msg.t);
         else if (msg.type === "warning" && msg.code in WARNINGS) this.onServerWarning(msg.code as WarningCode, msg.text);
-        // Server thấy thứ máy thí sinh không tự thấy (điện thoại, màn hình phụ…) nên xin đoạn bằng chứng.
-        // Vòng đệm trên máy đã có sẵn 10 giây TRƯỚC đó, nên vẫn ghi được phần trước lúc phát hiện.
-        else if (msg.type === "clip" && typeof msg.why === "string") this.onClipRequest(msg.why.slice(0, 32));
+        else if (msg.type === "clip") this.onClipRequest(String(msg.why || "server").slice(0, 32));  // server thấy điện thoại...
       } catch {
         /* bỏ qua */
       }
@@ -123,7 +121,7 @@ export class Transport {
     if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify({ type: "windows", windows: [w] }));
   }
 
-  /** Khung mờ mặt. hi = thuộc đoạn bằng chứng (giữ lại khi mất mạng ngắn), lo = mẫu định kỳ (bỏ khi mất mạng).
+  /** Khung camera (rõ mặt). hi = thuộc đoạn bằng chứng (giữ lại khi mất mạng ngắn), lo = mẫu định kỳ (bỏ khi mất mạng).
    * `cid` gom các khung của cùng một đoạn ±10 giây để server lưu và giám thị xem theo đúng thứ tự thời gian;
    * `faces` là hộp mặt đã chuẩn hóa (chỉ tọa độ) để vẽ lên khung bằng chứng. */
   sendFrame(jpegB64: string, t: number, hi: boolean, why: string, cid = "", faces: number[][] = []): void {

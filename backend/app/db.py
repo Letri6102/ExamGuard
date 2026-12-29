@@ -56,7 +56,10 @@ def create_all() -> None:
 
 
 # create_all không thêm cột vào bảng đã có: các cột thêm sau khi đã có CSDL thật được bổ sung ở đây (bảng, cột, kiểu SQL)
-_LATE_COLUMNS = [("exams", "ai_features_json", "TEXT NOT NULL DEFAULT '{}'")]
+_LATE_COLUMNS = [("exams", "ai_features_json", "TEXT NOT NULL DEFAULT '{}'"),
+                 ("exams", "open_join", "BOOLEAN NOT NULL DEFAULT FALSE"),
+                 ("attempts", "consent_at", "FLOAT"),
+                 ("flags", "clips_json", "TEXT NOT NULL DEFAULT '[]'")]
 
 
 def _add_missing_columns() -> None:

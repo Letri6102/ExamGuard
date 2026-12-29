@@ -1,25 +1,15 @@
 /**
- * Xem lại bằng chứng của một cờ: phát chuỗi khung (đã làm mờ mặt trên máy thí sinh) như một đoạn video ngắn,
+ * Xem lại bằng chứng của một cờ: phát chuỗi khung camera 320 px (rõ mặt, không làm mờ từ 12/2026) như một đoạn video ngắn,
  * vẽ hộp YOLO (điện thoại, sách, tai nghe, người, màn hình phụ) và hộp khuôn mặt kèm nhãn + độ tin cậy.
- * Đây là khung ảnh rời quanh sự kiện, có cho mọi loại cờ. Video thật (không mờ mặt) phát ở `ClipPlayer.tsx`.
+ * Đây là khung ảnh rời quanh sự kiện, có cho mọi loại cờ. Clip có hình và tiếng phát ở `ClipPlayer.tsx`.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, apiBlob, errorText, fmtSec } from "../api";
-import { whyLabel } from "./ClipPlayer";
 import Icon from "./Icon";
+import { drawBoxes, GROUP_STYLE, whyLabel, type Detection } from "./evidenceDraw";
 import { Badge, Empty, Err } from "./ui";
 
-type Detection = { group: string; label: string; conf: number; box: [number, number, number, number] };
 export type EvidenceFrame = { name: string; t: number | null; why: string; faces: number[][]; detections: Detection[] };
-
-export const GROUP_STYLE: Record<string, { label: string; color: string }> = {
-  obj_phone: { label: "Điện thoại", color: "#ef4444" },
-  obj_book: { label: "Sách / tài liệu", color: "#f59e0b" },
-  obj_headphone: { label: "Tai nghe", color: "#a855f7" },
-  obj_person_extra: { label: "Người", color: "#3b82f6" },
-  obj_screen: { label: "Màn hình phụ", color: "#06b6d4" },
-};
-const FACE_COLOR = "#22c55e";
 const SPEEDS = [0.5, 1, 2, 4];
 
 /** Vẽ một khung + các hộp lên canvas, khớp độ rộng phần tử chứa và mật độ điểm ảnh của màn hình. */
@@ -34,37 +24,7 @@ function draw(canvas: HTMLCanvasElement, img: HTMLImageElement, f: EvidenceFrame
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = true;
   ctx.drawImage(img, 0, 0, cssW, cssH);
-  ctx.font = "600 12px system-ui, sans-serif";
-  ctx.textBaseline = "top";
-  // nhãn trên mép trên của hộp (vật thể) hoặc dưới mép dưới (khuôn mặt) để hai loại nhãn không đè nhau
-  const tag = (x: number, y: number, text: string, color: string, below = false) => {
-    const w = ctx.measureText(text).width + 8;
-    const ty = below ? Math.min(y, cssH - 18) : y - 18 >= 0 ? y - 18 : y;
-    ctx.fillStyle = color;
-    ctx.fillRect(x, ty, w, 18);
-    ctx.fillStyle = "#fff";
-    ctx.fillText(text, x + 4, ty + 3);
-  };
-  if (showFaces) {
-    ctx.setLineDash([5, 4]);
-    for (const [x, y, w, h] of f.faces) {
-      ctx.strokeStyle = FACE_COLOR;
-      ctx.lineWidth = 2;
-      ctx.strokeRect(x * cssW, y * cssH, w * cssW, h * cssH);
-    }
-    ctx.setLineDash([]);
-    f.faces.forEach(([x, y, , h], i) => tag(x * cssW, (y + h) * cssH, f.faces.length > 1 ? `Khuôn mặt ${i + 1}` : "Khuôn mặt", FACE_COLOR, true));
-  }
-  if (showObjects) {
-    for (const d of f.detections) {
-      const st = GROUP_STYLE[d.group] || { label: d.label, color: "#64748b" };
-      const [x1, y1, x2, y2] = d.box;
-      ctx.strokeStyle = st.color;
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(x1 * cssW, y1 * cssH, (x2 - x1) * cssW, (y2 - y1) * cssH);
-      tag(x1 * cssW, y1 * cssH, `${st.label} ${Math.round(d.conf * 100)}%`, st.color);
-    }
-  }
+  drawBoxes(ctx, cssW, cssH, f.faces, f.detections, showObjects, showFaces);
 }
 
 export default function EvidencePlayer({ flagId, startT }: { flagId: number; startT?: number }) {
@@ -193,7 +153,7 @@ export default function EvidencePlayer({ flagId, startT }: { flagId: number; sta
           {frame && !frame.detections.length && <span className="muted">Không phát hiện vật thể trong khung này</span>}
         </div>
       </div>
-      <p className="muted" style={{ margin: "8px 0 0" }}>Khuôn mặt đã được làm mờ ngay trên máy thí sinh. Phím ← → để chuyển khung, phím cách để phát/dừng.
+      <p className="muted" style={{ margin: "8px 0 0" }}>Ảnh rõ mặt là dữ liệu cá nhân của thí sinh: chỉ dùng để xác nhận hành vi. Phím ← → để chuyển khung, phím cách để phát/dừng.
         Mỗi lần xem ảnh bằng chứng đều được ghi nhật ký.</p>
     </div>
   );

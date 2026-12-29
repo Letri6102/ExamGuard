@@ -124,10 +124,9 @@ export default function TakeExam() {
       const m = new ExamMonitor({
         token: auth.token("candidate"), attemptId: info?.attempt?.id ?? st.attempt.id, stream, video: video.current!,
         tracker: tr, answerFeatures: () => answerFeaturesRef.current(), questionArea: () => qArea.current,
-        reverify: st.reverify, lowTier: st.attempt.device_tier === "low", videoEvidence: !!st.video_evidence,
-        sampleSeconds: st.sample_seconds,
-        frameWidth: st.frame_width,
-        features: st.ai_features, onStatus: setMon,
+        reverify: st.reverify, lowTier: st.attempt.device_tier === "low", features: st.ai_features,
+        sampleSeconds: st.sample_seconds, frameWidth: st.frame_width,
+        recording: Boolean(st.recording?.required && st.recording?.consented), onStatus: setMon,
         onWarning,
         warnings: {
           enabled: st.warnings?.enabled ?? true, cooldown: st.warnings?.cooldown ?? 30,
@@ -204,6 +203,7 @@ export default function TakeExam() {
           <span><Icon name="user" size={13} />Khuôn mặt: {mon.faces}</span>
           <span><Icon name="mic" size={13} />Âm thanh: {mon.audio === "silero" ? "Silero VAD" : mon.audio === "energy" ? "đo năng lượng" : "tắt"}</span>
           {mon.lastIdentity && <span><Icon name="shieldCheck" size={13} />Xác thực lại: {mon.lastIdentity}</span>}
+          {mon.recording && <span><Icon name="camera" size={13} />Đang ghi bộ đệm bằng chứng (chỉ gửi khi có sự kiện)</span>}
           {mon.degraded && <Badge tone="warn">Máy chậm: đã giảm tần suất giám sát</Badge>}
         </div>
       )}

@@ -333,7 +333,7 @@ if USE_OEP:
 # %% [markdown]
 # ## 2. Trích đặc trưng OEP bằng đúng công thức của trình duyệt và server
 # - Khuôn mặt: MediaPipe BlazeFace short-range, 1 khung/giây → `face_window` (6 điểm mốc → yaw/pitch).
-# - Vật thể: khung 320 px làm mờ mặt, JPEG như trình duyệt, gửi mỗi 2 giây; YOLO hậu xử lý như server (letterbox giữa,
+# - Vật thể: khung 320 px (không làm mờ mặt từ 12/2026), JPEG như trình duyệt, gửi mỗi 2 giây; YOLO hậu xử lý như server (letterbox giữa,
 #   **NMS trước khi đếm người thứ hai**); giữ kết quả 15 giây.
 # - Âm thanh: Silero VAD từng khung 512 mẫu, lấy xác suất mới nhất mỗi 100 ms, ngưỡng 0,6 như trình duyệt.
 # - Danh tính / trình duyệt / nhịp gõ / bài làm: OEP không có → mask = 0. Mục 5 tạo thêm bản **ghép nền vô hại** cho các
@@ -356,7 +356,7 @@ if USE_OEP and not HAS_YOLO:
     print("  Trên Kaggle: '+ Add Input' -> tab Upload -> tải file lên thành một dataset (để Private).")
 else:
     print("Mô hình vật thể:", YOLO_ONNX)
-EXTRACT_VERSION = "v2.2"   # v2.2: gộp hộp mặt trùng, khung vật thể mỗi 2 giây + xác nhận 2/3 khung
+EXTRACT_VERSION = "v2.3"   # v2.3: khung rõ mặt như trình duyệt từ 12/2026; v2.2: gộp hộp mặt trùng, khung vật thể mỗi 2 giây + xác nhận 2/3 khung
 
 
 def make_face_detector():

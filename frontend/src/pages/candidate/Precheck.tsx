@@ -22,6 +22,7 @@ export default function Precheck() {
   const [err, setErr] = useState("");
   const [level, setLevel] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [consent, setConsent] = useState(false);
 
   const set = (c: Check) => setChecks((prev) => [...prev.filter((x) => x.key !== c.key), c]);
 
@@ -120,7 +121,7 @@ export default function Precheck() {
   const start = async () => {
     setBusy(true);
     try {
-      await api("candidate", "/api/exam/start", { method: "POST" });
+      await api("candidate", "/api/exam/start", { method: "POST", json: { consent_recording: consent } });
       nav("/exam/take");
     } catch (e) {
       setErr(errorText(e));
@@ -130,6 +131,7 @@ export default function Precheck() {
   };
 
   const devicesOk = !blocking;
+  const needConsent = Boolean(st?.recording?.required && !st?.recording?.consented);
   const STATE_ICON = { ok: "check", warn: "alert", bad: "x", pending: "loader" } as const;
   const steps: [string, boolean, boolean][] = [
     ["Kiểm tra thiết bị", devicesOk, !devicesOk],
@@ -196,9 +198,20 @@ export default function Precheck() {
             <li>Bài thi ở chế độ toàn màn hình, hiển thị từng câu. Không dán nội dung, không sao chép đề.</li>
             <li>Rời tab, thoát toàn màn hình, có người khác, có tiếng nói… đều được <b>ghi nhận</b> để giám thị xem xét (không tự khóa bài).</li>
             <li>Mất mạng: cứ tiếp tục làm, bài làm được lưu trên máy và tự gửi lại khi có mạng.</li>
+            <li>Máy gửi ảnh chụp từ camera (có khuôn mặt rõ) định kỳ và khi có sự kiện; ảnh được lưu làm bằng chứng khi bị gắn cờ.</li>
+            {needConsent && <li>Máy ghi hình và ghi âm liên tục nhưng <b>chỉ giữ 15 giây gần nhất trên máy</b>; khi có sự kiện
+              (không nhìn vào màn hình, không thấy mặt, rời cửa sổ thi, có người khác, có tiếng nói…) máy gửi đoạn clip
+              khoảng 20 giây quanh lúc đó. Clip chỉ được lưu khi bị gắn cờ, chỉ cán bộ coi thi được xem, mỗi lần xem đều ghi nhật ký.</li>}
           </ul>
+          {needConsent && (
+            <label className="consent">
+              <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+              <span>Tôi đồng ý cho hệ thống <b>ghi hình và ghi âm</b> các đoạn clip làm bằng chứng như mô tả ở trên.
+                <span className="muted"> Bắt buộc với kỳ thi này.</span></span>
+            </label>
+          )}
           <div style={{ marginTop: 16 }}>
-            <button onClick={start} disabled={!verified || busy || blocking}><Icon name="play" size={15} />{busy ? "Đang bắt đầu…" : "Bắt đầu làm bài"}</button>
+            <button onClick={start} disabled={!verified || busy || blocking || (needConsent && !consent)}><Icon name="play" size={15} />{busy ? "Đang bắt đầu…" : "Bắt đầu làm bài"}</button>
           </div>
         </Card>
       </div>

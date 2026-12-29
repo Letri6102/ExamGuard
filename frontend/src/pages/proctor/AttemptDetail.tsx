@@ -1,37 +1,18 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api, fmtSec, fmtTime } from "../../api";
-import { type Clip, ClipList } from "../../components/ClipPlayer";
-import { Evidence } from "../../components/Evidence";
+import { eventDetail, EV_VI } from "../../components/eventLabels";
+import FlagList from "../../components/FlagList";
 import Icon from "../../components/Icon";
 import { StaffLayout } from "../../components/Layout";
 import RiskTimeline from "../../components/RiskTimeline";
-import { Badge, Card, Empty, Err, Ok, RiskBar, StatCard, StatusBadge, STATUS_VI, useAction, useLoad } from "../../components/ui";
-import { WARNINGS, type WarningCode } from "../../monitor/warnings";
+import { Badge, Card, Empty, Err, Ok, RiskBar, StatCard, StatusBadge, useAction, useLoad } from "../../components/ui";
 
 const MOD_VI: Record<string, string> = { face: "Khuôn mặt", identity: "Danh tính", object: "Vật thể", audio: "Âm thanh",
   browser: "Trình duyệt", keystroke: "Nhịp gõ", answer: "Bài làm", system: "Hệ thống" };
-const EV_VI: Record<string, string> = { tab_hidden: "Rời tab", tab_visible: "Quay lại tab", window_blur: "Mất focus cửa sổ",
-  window_focus: "Quay lại cửa sổ", fullscreen_exit: "Thoát toàn màn hình", fullscreen_enter: "Vào lại toàn màn hình",
-  paste_blocked: "Chặn dán", copy_blocked: "Chặn sao chép", screenshot: "Chụp màn hình", drop_blocked: "Chặn kéo thả",
-  screen_change: "Đổi cấu hình màn hình", burst: "Chụp chùm khung", q_view: "Xem câu", warning: "Đã cảnh báo thí sinh",
-  warning_ack: "Thí sinh bấm \"Tôi đã hiểu\"", proctor_warning: "Giám thị gửi cảnh báo" };
-const SCREENSHOT_VI: Record<string, string> = { printscreen: "phím PrintScreen",
-  modifier_combo: "Cmd/Win + Shift nhấn rồi thả (chụp toàn màn hình trên Mac)", region_overlay: "lớp chọn vùng chụp hiện lên" };
 const PRESETS = ["Vui lòng nhìn vào màn hình bài thi.", "Không trao đổi với người khác trong giờ thi.",
   "Hãy cất điện thoại ra khỏi tầm tay.", "Hãy quay lại chế độ toàn màn hình.", "Hãy ngồi ngay ngắn trước camera."];
 const VERDICT_VI: Record<string, string> = { clean: "Không gian lận", cheating: "Có gian lận", unsure: "Chưa chắc" };
-
-function eventDetail(kind: string, d: any): string {
-  if (kind === "warning" || kind === "warning_ack") {
-    const title = WARNINGS[d?.code as WarningCode]?.title ?? d?.code;
-    if (kind === "warning_ack") return title;
-    return `${title}${d?.text ? `: "${d.text}"` : ""} (lần ${d?.n ?? "?"}, ${d?.mode === "modal" ? "hộp thoại" : "thông báo"})`;
-  }
-  if (kind === "screenshot") return d?.method === "shortcut" ? `phím tắt ${d?.key ?? ""}`.trim() : SCREENSHOT_VI[d?.method] || "";
-  if (kind === "proctor_warning") return `"${d?.text}" · ${d?.by} · ${d?.delivered ? "đã tới màn hình thí sinh" : "thí sinh không kết nối"}`;
-  return JSON.stringify(d) === "{}" ? "" : JSON.stringify(d);
-}
 
 function SendWarning({ attemptId, active, onSent }: { attemptId: number; active: boolean; onSent: () => void }) {
   const [msg, setMsg] = useState("");
@@ -62,18 +43,6 @@ function SendWarning({ attemptId, active, onSent }: { attemptId: number; active:
   );
 }
 
-/** Video ±10 giây quanh vi phạm camera thấy được. KHÔNG làm mờ mặt: chỉ tải khi giám thị bấm, mỗi lần xem đều ghi nhật ký. */
-function Clips({ attemptId }: { attemptId: number }) {
-  const { data, error } = useLoad(() => api<Clip[]>("staff", `/api/proctor/attempts/${attemptId}/clips`), [attemptId]);
-  return (
-    <Card title="Video vi phạm" subtitle="Khoảng 10 giây trước và sau lúc phát hiện, không làm mờ mặt, không có tiếng. Mỗi lần xem đều được ghi nhật ký.">
-      <Err msg={error} />
-      {data && !data.length && <Empty icon="camera" title="Không có video vi phạm" />}
-      {!!data?.length && <ClipList attemptId={attemptId} clips={data} />}
-    </Card>
-  );
-}
-
 function WindowInspector({ attemptId, t, names }: { attemptId: number; t: number; names: string[] }) {
   const { data } = useLoad(() => api("staff", `/api/proctor/attempts/${attemptId}/windows?start=${Math.max(0, t - 4)}&end=${t + 4}`), [attemptId, t]);
   const row = data?.rows?.reduce((best: any, r: any) => (!best || Math.abs(r.t - t) < Math.abs(best.t - t) ? r : best), null);
@@ -84,36 +53,6 @@ function WindowInspector({ attemptId, t, names }: { attemptId: number; t: number
       <div className="section-title">Đặc trưng tại {fmtSec(row.t)} · điểm cửa sổ {row.s.toFixed(2)}</div>
       <div className="feature-dump">{nonZero.map(([n, v]) => `${n}=${Math.round(v * 100) / 100}`).join(" · ") || "Tất cả bằng 0"}</div>
     </div>
-  );
-}
-
-function Flags({ flags, onChange }: { flags: any[]; onChange: () => void }) {
-  const [notes, setNotes] = useState<Record<number, string>>({});
-  const act = useAction();
-  const review = (id: number, status: string) =>
-    act.run(() => api("staff", `/api/proctor/flags/${id}/review`, { method: "POST", json: { status, note: notes[id] || "" } })).then((ok) => ok && onChange());
-  const open = flags.filter((f) => f.status === "open").length;
-  return (
-    <Card title="Cờ" subtitle={flags.length ? `${flags.length} cờ · ${open} đang chờ xử lý` : undefined}>
-      {!flags.length && <Empty icon="flag" title="Không có cờ" />}
-      {flags.map((f) => (
-        <div key={f.id} className={`flag-item ${f.status}`}>
-          <div className="cluster" style={{ justifyContent: "space-between" }}>
-            <div><b className="num">{fmtSec(f.start_t)} – {fmtSec(f.end_t)}</b> <span className="muted">· điểm {Math.round(f.score)}</span></div>
-            <Badge tone={f.status === "confirmed" ? "bad" : f.status === "dismissed" ? undefined : "warn"} dot>{STATUS_VI[f.status]}</Badge>
-          </div>
-          <ul>{f.reasons.map(([label, n]: [string, number]) => <li key={label}>{label} <span className="muted">×{n}</span></li>)}</ul>
-          <Evidence flagId={f.id} count={f.evidence.length} startT={f.start_t} />
-          <div className="row" style={{ marginTop: 12 }}>
-            <input placeholder="Ghi chú của giám thị" aria-label="Ghi chú của giám thị" value={notes[f.id] ?? f.note ?? ""}
-              onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })} />
-            <button className="danger shrink" disabled={act.busy} onClick={() => review(f.id, "confirmed")}>Xác nhận gian lận</button>
-            <button className="secondary shrink" disabled={act.busy} onClick={() => review(f.id, "dismissed")}>Bác cờ</button>
-          </div>
-        </div>
-      ))}
-      <Err msg={act.error} />
-    </Card>
   );
 }
 
@@ -175,8 +114,7 @@ export default function AttemptDetail() {
           </Card>
 
           <SendWarning attemptId={d.attempt.id} active={d.attempt.status === "in_progress"} onSent={reload} />
-          <Clips attemptId={d.attempt.id} />
-          <Flags flags={d.flags} onChange={reload} />
+          <FlagList flags={d.flags} onChange={reload} />
 
           <div className="grid2">
             <Card title="Xác thực lại danh tính" subtitle="Kết quả so khớp với FaceReg trong giờ thi">

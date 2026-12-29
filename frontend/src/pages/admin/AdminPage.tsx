@@ -19,7 +19,7 @@ const TABS: { key: Tab; label: string; icon: "calendar" | "book" | "users" | "tr
 export default function AdminPage() {
   const [tab, setTab] = useState<Tab>("exams");
   return (
-    <StaffLayout adminOnly title="Quản trị" subtitle="Tạo kỳ thi, chọn tính năng AI giám sát, quản lý đề, thí sinh và tài khoản.">
+    <StaffLayout title="Quản trị" subtitle="Tạo kỳ thi, chọn tính năng AI giám sát, quản lý đề, thí sinh và tài khoản.">
       <Tabs tabs={TABS} active={tab} onChange={setTab} />
       {tab === "exams" && <Exams />}
       {tab === "questions" && <Questions />}

@@ -1,16 +1,16 @@
 /**
  * Trang thử camera (/test/camera): bật camera, xem ngay mô hình thấy gì, đo fps và tỉ lệ phát hiện từng tình huống.
- * Chỉ dùng được khi server bật DEV_QUICK_LOGIN. Dùng lại đúng mã của giờ thi (FaceTracker, blurredFrame, keystrokeWindow)
+ * Chỉ dùng được khi server bật DEV_QUICK_LOGIN. Dùng lại đúng mã của giờ thi (FaceTracker, cameraFrame, keystrokeWindow)
  * và đúng mô hình + luật ở server, nhưng không tạo phiên thi và không lưu gì.
  */
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import schema from "../../../../shared/feature_schema.json";
 import { api, errorText } from "../../api";
-import { GROUP_STYLE } from "../../components/EvidencePlayer";
+import { GROUP_STYLE } from "../../components/evidenceDraw";
 import Icon from "../../components/Icon";
 import { Alert, Badge, Card, Empty, Err, RiskBar, StatCard } from "../../components/ui";
-import { blurredFrame, FaceTracker, pose, type Face } from "../../monitor/face";
+import { cameraFrame, FaceTracker, pose, type Face } from "../../monitor/face";
 import {
   faceWindow, keystrokeWindow, keyTimings, median, PRIVATE_KEYSTROKE_FEATURES, privatize,
   type FaceSample, type KeyBaseline, type KeyEvent,
@@ -21,7 +21,7 @@ type Box = { group: string; label: string; conf: number; box: number[] };
 type Detect = { groups: Record<string, number>; boxes: Box[]; ms: number };
 type Info = { yolo: boolean; dynamic_size: boolean; frame_width: 320 | 480; classes: string[]; scorer: string; scorer_validated: boolean; flag_threshold: number };
 type Reason = { code: string; label: string; weight: number };
-type Config = { mode: "fast" | "exam"; imgsz: 320 | 480 | 640; blur: boolean; conf: number };
+type Config = { mode: "fast" | "exam"; imgsz: 320 | 480 | 640; conf: number };
 type SavedRow = Row & { id: number; cfg: string };
 type Perf = { yoloFps: number; serverMs: number; roundMs: number; faceFps: number; faceMs: number; camFps: number; size: string };
 
@@ -42,7 +42,7 @@ export default function CameraTest() {
   const [err, setErr] = useState("");
   const [running, setRunning] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [cfg, setCfg] = useState<Config>({ mode: "fast", imgsz: 320, blur: true, conf: LOW_CONF });
+  const [cfg, setCfg] = useState<Config>({ mode: "fast", imgsz: 320, conf: LOW_CONF });
   const [signals, setSignals] = useState<Signals>({});
   const [peaks, setPeaks] = useState<Signals>({});
   const [perf, setPerf] = useState<Perf>(PERF0);
@@ -117,7 +117,7 @@ export default function CameraTest() {
       const t0 = now();
       let wait = 0;
       try {
-        const blob = await blurredFrame(v, c.blur ? faces : [], c.imgsz);
+        const blob = await cameraFrame(v, c.imgsz);
         if (blob) {
           const r = await api<Detect>(null, `/api/dev/detect?conf=${c.conf}&imgsz=${c.imgsz}`,
             { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" }, signal: abort.signal });
@@ -238,7 +238,7 @@ export default function CameraTest() {
   const record = () => {
     setCfg((c) => ({ ...c, mode: "fast" })); // đo cần nhiều khung; chế độ như giờ thi chỉ có 1–2 khung trong 10 giây
     const t0 = performance.now();
-    const { imgsz, blur } = cfgRef.current;
+    const { imgsz } = cfgRef.current;
     const tick = () => {
       const s = (performance.now() - t0) / 1000;
       if (s < PREP_S) { setPhase({ kind: "prep", left: Math.ceil(PREP_S - s) }); return; }
@@ -251,7 +251,7 @@ export default function CameraTest() {
       const got = recording.current ?? [];
       recording.current = null;
       setPhase(null);
-      setRows((r) => [...r, { ...summarize(target, got), id: Date.now(), cfg: `${imgsz}px, ${blur ? "mờ mặt" : "không mờ"}` }]);
+      setRows((r) => [...r, { ...summarize(target, got), id: Date.now(), cfg: `${imgsz}px` }]);
     };
     window.clearInterval(recTimer.current);
     recTimer.current = window.setInterval(tick, 100);
@@ -304,12 +304,10 @@ export default function CameraTest() {
               options={[["fast", "Nhanh nhất"], ["exam", "Như giờ thi"]]} />
             <Choice label="Cỡ ảnh" value={cfg.imgsz} disabled={!!phase || !info?.dynamic_size} onChange={(imgsz) => setCfg({ ...cfg, imgsz })}
               options={[[320, "320 px"], [480, "480 px"], [640, "640 px"]]} />
-            <Choice label="Khuôn mặt" value={cfg.blur ? 1 : 0} disabled={!!phase} onChange={(b) => setCfg({ ...cfg, blur: !!b })}
-              options={[[1, "Làm mờ"], [0, "Không mờ"]]} />
             <Choice label="Vẽ hộp từ" value={cfg.conf} disabled={false} onChange={(conf) => setCfg({ ...cfg, conf })}
               options={[[0.1, "0,10"], [0.25, "0,25"], [0.5, "0,50"]]} />
           </div>
-          <p className="muted">Giờ thi dùng {info?.frame_width ?? 320} px và làm mờ mặt. Các lựa chọn khác chỉ để so sánh.</p>
+          <p className="muted">Giờ thi dùng {info?.frame_width ?? 320} px, không làm mờ mặt. Các lựa chọn khác chỉ để so sánh.</p>
         </Card>
 
         <Card title="Tín hiệu" subtitle="Vạch đứng là ngưỡng của luật (0,50)."

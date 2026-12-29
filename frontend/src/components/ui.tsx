@@ -1,5 +1,6 @@
 /** Hook và thành phần giao diện dùng chung cho mọi trang. */
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { errorText } from "../api";
 import Icon, { type IconName } from "./Icon";
 
@@ -166,4 +167,15 @@ export function StatusBadge({ status }: { status: string }) {
 /** Bỏ dấu tiếng Việt + chữ thường, để ô tìm kiếm khớp "nguyen" với "Nguyễn". */
 export function fold(s: string): string {
   return s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+}
+
+/** Đường dẫn phân cấp (Hồ sơ bằng chứng / Kỳ thi / Thí sinh); phần tử cuối là trang hiện tại. */
+export function Breadcrumbs({ items }: { items: { label: string; to?: string }[] }) {
+  return (
+    <nav className="crumbs" aria-label="Đường dẫn">
+      {items.map((it, i) => (
+        <span key={i}>{i > 0 && <span className="sep">/</span>}{it.to ? <Link to={it.to}>{it.label}</Link> : <b aria-current="page">{it.label}</b>}</span>
+      ))}
+    </nav>
+  );
 }

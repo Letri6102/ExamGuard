@@ -16,7 +16,7 @@ from ..db import get_db
 from ..models import (
     Attempt, AuditLog, Candidate, Exam, ExamQuestion, Question, Registration, Shift, User,
 )
-from ..security import audit, hash_password, random_code, require_admin
+from ..security import audit, hash_password, random_code, require_staff
 from ..services import ai_features
 from ..services.paper import render_text, safe_eval, sample_params
 
@@ -83,7 +83,7 @@ def question_out(q: Question) -> dict:
 
 
 @router.get("/questions")
-def list_questions(bank: str = "", q: str = "", _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_questions(bank: str = "", q: str = "", _: User = Depends(require_staff), db: Session = Depends(get_db)):
     stmt = select(Question).order_by(Question.id.desc())
     if bank:
         stmt = stmt.where(Question.bank == bank)
@@ -93,7 +93,7 @@ def list_questions(bank: str = "", q: str = "", _: User = Depends(require_admin)
 
 
 @router.post("/questions")
-def create_question(body: QuestionIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def create_question(body: QuestionIn, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     q = Question(**_normalize_question(body))
     db.add(q)
     db.commit()
@@ -101,7 +101,7 @@ def create_question(body: QuestionIn, _: User = Depends(require_admin), db: Sess
 
 
 @router.put("/questions/{qid}")
-def update_question(qid: int, body: QuestionIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def update_question(qid: int, body: QuestionIn, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     q = db.get(Question, qid)
     if not q:
         raise HTTPException(404, "Không tìm thấy câu hỏi.")
@@ -112,14 +112,14 @@ def update_question(qid: int, body: QuestionIn, _: User = Depends(require_admin)
 
 
 @router.delete("/questions/{qid}")
-def delete_question(qid: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def delete_question(qid: int, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     db.execute(delete(Question).where(Question.id == qid))
     db.commit()
     return {"ok": True}
 
 
 @router.post("/questions/import")
-async def import_questions(file: UploadFile = File(...), _: User = Depends(require_admin), db: Session = Depends(get_db)):
+async def import_questions(file: UploadFile = File(...), _: User = Depends(require_staff), db: Session = Depends(get_db)):
     """JSON: danh sách QuestionIn. CSV: type,stem,A,B,C,D,answer,difficulty,expected_seconds,bank."""
     raw = (await file.read()).decode("utf-8-sig")
     items: list[QuestionIn] = []
@@ -154,6 +154,7 @@ class ExamIn(BaseModel):
     use_variants: bool = True
     allow_back: bool = True
     require_facereg: bool = True
+    open_join: bool = False
     ai_features: dict[str, bool] | None = None  # None khi sửa = giữ nguyên; khi tạo = mặc định
 
 
@@ -162,18 +163,18 @@ def exam_out(e: Exam, db: Session) -> dict:
     return {"id": e.id, "code": e.code, "title": e.title, "duration_minutes": e.duration_minutes,
             "per_question_seconds": e.per_question_seconds, "shuffle_questions": e.shuffle_questions,
             "shuffle_options": e.shuffle_options, "use_variants": e.use_variants, "allow_back": e.allow_back,
-            "require_facereg": e.require_facereg, "status": e.status,
+            "require_facereg": e.require_facereg, "open_join": e.open_join, "status": e.status,
             "ai_features": ai_features.resolve(e.ai_features_json),
             "question_ids": [x.question_id for x in e.questions], "registrations": n_reg}
 
 
 @router.get("/exams")
-def list_exams(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_exams(_: User = Depends(require_staff), db: Session = Depends(get_db)):
     return [exam_out(e, db) for e in db.scalars(select(Exam).order_by(Exam.id.desc()))]
 
 
 @router.post("/exams")
-def create_exam(body: ExamIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def create_exam(body: ExamIn, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     if db.scalar(select(Exam.id).where(Exam.code == body.code)):
         raise HTTPException(409, "Mã kỳ thi đã tồn tại.")
     data = body.model_dump(exclude={"ai_features"})
@@ -184,7 +185,7 @@ def create_exam(body: ExamIn, _: User = Depends(require_admin), db: Session = De
 
 
 @router.put("/exams/{exam_id}")
-def update_exam(exam_id: int, body: ExamIn, request: Request, _: User = Depends(require_admin),
+def update_exam(exam_id: int, body: ExamIn, request: Request, _: User = Depends(require_staff),
                 db: Session = Depends(get_db)):
     e = db.get(Exam, exam_id)
     if not e:
@@ -200,13 +201,13 @@ def update_exam(exam_id: int, body: ExamIn, request: Request, _: User = Depends(
 
 
 @router.get("/ai-features")
-def list_ai_features(_: User = Depends(require_admin)):
+def list_ai_features(_: User = Depends(require_staff)):
     """Danh mục tính năng AI (nhãn, mô tả, mặc định) cho bảng bật/tắt trên trang quản trị."""
     return ai_features.catalog()
 
 
 @router.put("/exams/{exam_id}/ai-features")
-def set_ai_features(exam_id: int, body: dict[str, bool], request: Request, user: User = Depends(require_admin),
+def set_ai_features(exam_id: int, body: dict[str, bool], request: Request, user: User = Depends(require_staff),
                     db: Session = Depends(get_db)):
     """Bật/tắt từng tính năng (gửi một phần là được). Server áp dụng ngay cho phiên đang chạy; máy thí sinh
     áp dụng khi bắt đầu hoặc tải lại trang làm bài."""
@@ -230,7 +231,7 @@ class ExamQuestionsIn(BaseModel):
 
 
 @router.put("/exams/{exam_id}/questions")
-def set_exam_questions(exam_id: int, body: ExamQuestionsIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def set_exam_questions(exam_id: int, body: ExamQuestionsIn, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     e = db.get(Exam, exam_id)
     if not e:
         raise HTTPException(404, "Không tìm thấy kỳ thi.")
@@ -251,7 +252,7 @@ class StatusIn(BaseModel):
 
 
 @router.post("/exams/{exam_id}/status")
-def set_exam_status(exam_id: int, body: StatusIn, request: Request, user: User = Depends(require_admin),
+def set_exam_status(exam_id: int, body: StatusIn, request: Request, user: User = Depends(require_staff),
                     db: Session = Depends(get_db)):
     e = db.get(Exam, exam_id)
     if not e:
@@ -271,13 +272,13 @@ class ShiftIn(BaseModel):
 
 
 @router.get("/exams/{exam_id}/shifts")
-def list_shifts(exam_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_shifts(exam_id: int, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     return [{"id": s.id, "name": s.name, "starts_at": s.starts_at, "ends_at": s.ends_at}
             for s in db.scalars(select(Shift).where(Shift.exam_id == exam_id).order_by(Shift.starts_at))]
 
 
 @router.post("/exams/{exam_id}/shifts")
-def create_shift(exam_id: int, body: ShiftIn, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def create_shift(exam_id: int, body: ShiftIn, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     s = Shift(exam_id=exam_id, **body.model_dump())
     db.add(s)
     db.commit()
@@ -287,7 +288,7 @@ def create_shift(exam_id: int, body: ShiftIn, _: User = Depends(require_admin), 
 # ------------------------------------------------------------------ thí sinh
 @router.post("/exams/{exam_id}/candidates/import")
 async def import_candidates(exam_id: int, file: UploadFile = File(...), shift: str = Form(""),
-                            _: User = Depends(require_admin), db: Session = Depends(get_db)):
+                            _: User = Depends(require_staff), db: Session = Depends(get_db)):
     """CSV: code,full_name[,email][,shift]. Mã dự thi được tạo ngẫu nhiên (xuất CSV để in giấy báo)."""
     exam = db.get(Exam, exam_id)
     if not exam:
@@ -319,7 +320,7 @@ async def import_candidates(exam_id: int, file: UploadFile = File(...), shift: s
 
 
 @router.get("/exams/{exam_id}/candidates")
-def list_registrations(exam_id: int, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_registrations(exam_id: int, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     rows = db.execute(select(Registration, Candidate, Attempt).join(Candidate, Candidate.id == Registration.candidate_id)
                       .outerjoin(Attempt, Attempt.registration_id == Registration.id)
                       .where(Registration.exam_id == exam_id).order_by(Candidate.code)).all()
@@ -329,7 +330,7 @@ def list_registrations(exam_id: int, _: User = Depends(require_admin), db: Sessi
 
 
 @router.get("/exams/{exam_id}/candidates.csv")
-def export_roster(exam_id: int, request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+def export_roster(exam_id: int, request: Request, user: User = Depends(require_staff), db: Session = Depends(get_db)):
     exam = db.get(Exam, exam_id)
     if not exam:
         raise HTTPException(404, "Không tìm thấy kỳ thi.")
@@ -352,13 +353,13 @@ class UserIn(BaseModel):
 
 
 @router.get("/users")
-def list_users(_: User = Depends(require_admin), db: Session = Depends(get_db)):
+def list_users(_: User = Depends(require_staff), db: Session = Depends(get_db)):
     return [{"id": u.id, "username": u.username, "role": u.role, "full_name": u.full_name}
             for u in db.scalars(select(User).order_by(User.id))]
 
 
 @router.post("/users")
-def create_user(body: UserIn, request: Request, user: User = Depends(require_admin), db: Session = Depends(get_db)):
+def create_user(body: UserIn, request: Request, user: User = Depends(require_staff), db: Session = Depends(get_db)):
     if db.scalar(select(User.id).where(User.username == body.username)):
         raise HTTPException(409, "Tên đăng nhập đã tồn tại.")
     u = User(username=body.username, password_hash=hash_password(body.password), role=body.role, full_name=body.full_name)
@@ -369,14 +370,14 @@ def create_user(body: UserIn, request: Request, user: User = Depends(require_adm
 
 
 @router.get("/audit")
-def audit_log(limit: int = 300, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def audit_log(limit: int = 300, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     rows = db.execute(select(AuditLog, User.username).outerjoin(User, User.id == AuditLog.user_id)
                       .order_by(AuditLog.id.desc()).limit(min(limit, 2000))).all()
     return [{"id": a.id, "user": u, "action": a.action, "target": a.target, "detail": a.detail, "ip": a.ip,
              "created_at": a.created_at} for a, u in rows]
 
 
-EVIDENCE_EXTS = (".jpg", ".webm", ".mp4")
+EVIDENCE_EXTS = (".jpg", ".webm")
 
 
 def _exam_of_path(p, root) -> int | None:
@@ -412,7 +413,7 @@ def _scan_evidence(s, days: int | None, exam_id: int | None):
 
 
 @router.get("/maintenance/evidence-usage")
-def evidence_usage(request: Request, _: User = Depends(require_admin), db: Session = Depends(get_db)):
+def evidence_usage(request: Request, _: User = Depends(require_staff), db: Session = Depends(get_db)):
     """Bằng chứng đang chiếm bao nhiêu, chia theo kỳ thi — để biết xóa cái gì trước khi xóa."""
     s = request.app.state.settings
     root = s.evidence_dir
@@ -445,7 +446,7 @@ class PurgeIn(BaseModel):
 
 
 @router.post("/maintenance/purge-evidence")
-def purge_evidence(request: Request, body: PurgeIn | None = None, user: User = Depends(require_admin),
+def purge_evidence(request: Request, body: PurgeIn | None = None, user: User = Depends(require_staff),
                    db: Session = Depends(get_db)):
     """Xóa khung ảnh và video bằng chứng cũ hơn `days` (mặc định EVIDENCE_RETENTION_DAYS).
 
@@ -467,8 +468,7 @@ def purge_evidence(request: Request, body: PurgeIn | None = None, user: User = D
         try:
             p.unlink()
             deleted += 1
-            if p.suffix.lower() == ".jpg":   # file thông tin hộp đi kèm khung, không để mồ côi
-                p.with_suffix(".json").unlink(missing_ok=True)
+            p.with_suffix(".json").unlink(missing_ok=True)   # thông tin vẽ đi kèm khung/clip, không để mồ côi
         except OSError:
             pass
     for d in sorted(s.evidence_dir.rglob("*"), key=lambda x: len(x.parts), reverse=True):

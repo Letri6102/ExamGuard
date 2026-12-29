@@ -1,0 +1,2 @@
+# File .bat phai giu CRLF, neu khong cmd.exe doc sai nhan goto.
+*.bat text eol=crlf

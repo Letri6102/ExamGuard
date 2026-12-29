@@ -66,6 +66,6 @@ test("gộp hai hộp của cùng một đầu, giữ hai người ngồi cạnh
   const one = mergeFaces([hair, face]);
   assert.equal(one.length, 1);
   assert.equal(one[0].w, face.w);
-  assert.deepEqual(one[0].dup, [hair]);                     // vẫn phải làm mờ cả vùng này
+  assert.deepEqual(one[0].dup, [hair]);                     // hộp bị gộp vẫn được giữ lại
   assert.equal(mergeFaces([face, { x: 0.62, y: 0.3, w: 0.2, h: 0.27 }]).length, 2);  // chạm mép không phải trùng
 });

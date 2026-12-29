@@ -42,7 +42,7 @@ export default function Cleanup() {
     <Card title="Dọn bằng chứng cũ">
       <Err msg={error || act.error} />
       <p className="muted">
-        Bằng chứng gồm <b>khung ảnh</b> (mặt đã làm mờ) và <b>video đoạn vi phạm</b> (không làm mờ mặt).
+        Bằng chứng gồm <b>khung ảnh</b> và <b>clip có hình và tiếng</b> quanh vi phạm, đều rõ mặt thí sinh.
         Không có tác vụ nền nào tự dọn — chỉ xóa khi bấm ở đây. Hạn lưu mặc định hiện tại:{" "}
         <b>{data?.retention_days ?? "?"} ngày</b>.
       </p>
