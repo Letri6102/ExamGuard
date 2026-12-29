@@ -64,7 +64,7 @@ import numpy as np
 
 SEED = 0
 FRAMES_PER_SUBJECT = 40    # 24 người × 40 = 960 khung; giảm xuống 10 để chạy thử
-FRAME_EVERY_S = 7.0        # nhịp lấy khung; production gửi khung mẫu ngẫu nhiên 5–10 s
+FRAME_EVERY_S = 7.0        # nhịp lấy khung; production gửi khung mẫu ~2 s; ở đây thưa hơn để đỡ gắn nhãn
 WIDTH = 320                # đúng kích thước trình duyệt gửi lên
 JPEG_Q = 70                # đúng chất lượng của blurredFrame
 TEST_SUBJECTS = 8          # số người để dành cho tập kiểm tra (chia theo NGƯỜI, không theo khung)

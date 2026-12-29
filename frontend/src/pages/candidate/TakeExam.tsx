@@ -125,6 +125,7 @@ export default function TakeExam() {
         token: auth.token("candidate"), attemptId: info?.attempt?.id ?? st.attempt.id, stream, video: video.current!,
         tracker: tr, answerFeatures: () => answerFeaturesRef.current(), questionArea: () => qArea.current,
         reverify: st.reverify, lowTier: st.attempt.device_tier === "low", videoEvidence: !!st.video_evidence,
+        sampleSeconds: st.sample_seconds,
         features: st.ai_features, onStatus: setMon,
         onWarning,
         warnings: {

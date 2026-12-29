@@ -19,6 +19,7 @@ import Metrics from "./pages/proctor/Metrics";
 import ReviewQueue from "./pages/proctor/ReviewQueue";
 import StaffLogin from "./pages/StaffLogin";
 import StaffQuick from "./pages/StaffQuick";
+import CameraTest from "./pages/test/CameraTest";
 
 function Home() {
   // Lối tắt chỉ hiện khi server bật DEV_QUICK_LOGIN. Tắt cờ là chúng biến mất và các route kia trả 404.
@@ -59,6 +60,7 @@ function Home() {
             <Link to="/exam/quick"><button className="secondary">Thí sinh SV001</button></Link>
             <Link to="/staff/quick?role=proctor"><button className="secondary">Giám thị</button></Link>
             <Link to="/staff/quick?role=admin"><button className="secondary">Quản trị</button></Link>
+            <Link to="/test/camera"><button className="secondary"><Icon name="camera" size={16} />Thử camera</button></Link>
           </div>
         </div>
       )}
@@ -78,6 +80,7 @@ export default function App() {
       <Route path="/exam/done" element={<Done />} />
       <Route path="/staff/login" element={<StaffLogin />} />
       <Route path="/staff/quick" element={<StaffQuick />} />
+      <Route path="/test/camera" element={<CameraTest />} />
       <Route path="/admin" element={<AdminPage />} />
       <Route path="/proctor" element={<Dashboard />} />
       <Route path="/proctor/attempt/:id" element={<AttemptDetail />} />

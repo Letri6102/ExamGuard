@@ -3,7 +3,7 @@
     python loadtest/simulate_candidates.py --url http://localhost:8100 --exam LOAD01 -n 500 --minutes 3
 
 Tự tạo kỳ thi + N thí sinh qua API quản trị (cần ADMIN_USERNAME/ADMIN_PASSWORD), đăng nhập, bắt đầu làm bài, rồi mỗi
-thí sinh mở MỘT WebSocket gửi 1 vector / 2 giây và 1 khung 320px / 5–10 giây (5% thí sinh có hành vi gian lận để sinh cờ).
+thí sinh mở MỘT WebSocket gửi 1 vector / 2 giây và 1 khung 320px / --frame-seconds giây (mặc định 2) (5% thí sinh có hành vi gian lận để sinh cờ).
 In ra: tin nhắn/giây, độ trễ ack p50/p95/p99, lỗi, và thống kê pipeline phía server (độ trễ hành vi -> dashboard).
 Chỉ chạy trên server thử nghiệm của bạn.
 """
@@ -70,12 +70,21 @@ async def setup(url: str, exam: str, n: int, admin: tuple[str, str]) -> list[tup
         return tokens
 
 
-async def candidate(url: str, token: str, seconds: float, cheat: bool, frame: str, stats: dict):
+async def candidate(url: str, token: str, seconds: float, cheat: bool, frame: str, stats: dict, every: float = 2):
     ws_url = url.replace("http", "ws", 1) + f"/ws/exam?token={token}"
     t_end = time.time() + seconds
     try:
         async with websockets.connect(ws_url, max_size=2 ** 22) as ws:
-            t, next_frame = 0, time.time() + random.uniform(0, 8)
+            t = 0
+
+            async def frames():  # nhịp riêng, không phụ thuộc nhịp cửa sổ 2 giây
+                await asyncio.sleep(random.uniform(0, every))
+                while time.time() < t_end:
+                    await ws.send(json.dumps({"type": "frame", "hi": False, "t": t * 2, "jpeg": frame}))
+                    stats["frames"] += 1
+                    await asyncio.sleep(every * random.uniform(0.75, 1.25))
+
+            sender = asyncio.create_task(frames())
             await asyncio.sleep(random.uniform(0, 2))
             while time.time() < t_end:
                 v = {"face_count_mean": 1, "face_count_max": 1, "face_conf": 0.9, "keys": random.randint(0, 12)}
@@ -86,12 +95,9 @@ async def candidate(url: str, token: str, seconds: float, cheat: bool, frame: st
                 msg = json.loads(await ws.recv())
                 stats["ack"].append(time.perf_counter() - sent)
                 stats["msgs"] += 1
-                if time.time() >= next_frame:
-                    await ws.send(json.dumps({"type": "frame", "hi": False, "t": t * 2, "jpeg": frame}))
-                    stats["frames"] += 1
-                    next_frame = time.time() + random.uniform(5, 10)
                 t += 1
                 await asyncio.sleep(max(0, 2 - (time.perf_counter() - sent)))
+            sender.cancel()
     except Exception as e:  # noqa: BLE001
         stats["errors"].append(type(e).__name__)
 
@@ -107,6 +113,7 @@ async def main():
     ap.add_argument("--exam", default="LOAD01")
     ap.add_argument("-n", type=int, default=200)
     ap.add_argument("--minutes", type=float, default=2)
+    ap.add_argument("--frame-seconds", type=float, default=2, help="nhịp gửi khung mẫu (SAMPLE_FRAME_SECONDS)")
     ap.add_argument("--admin-user", default=os.environ.get("ADMIN_USERNAME", "admin"))
     ap.add_argument("--admin-password", default=os.environ.get("ADMIN_PASSWORD", ""))
     a = ap.parse_args()
@@ -118,7 +125,7 @@ async def main():
     stats = {"ack": [], "msgs": 0, "frames": 0, "errors": []}
     frame = jpeg_320()
     t1 = time.time()
-    await asyncio.gather(*(candidate(a.url, tok, a.minutes * 60, i < len(tokens) * 0.05, frame, stats)
+    await asyncio.gather(*(candidate(a.url, tok, a.minutes * 60, i < len(tokens) * 0.05, frame, stats, a.frame_seconds)
                            for i, (_, tok) in enumerate(tokens)))
     dur = time.time() - t1
     print(f"\nThí sinh: {len(tokens)} | thời gian {dur:.0f}s | cửa sổ đặc trưng: {stats['msgs']} ({stats['msgs'] / dur:.0f}/s) | "

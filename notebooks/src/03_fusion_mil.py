@@ -77,7 +77,7 @@ if _common is None:
 if str(_common) not in sys.path:
     sys.path.insert(0, str(_common))
 
-from eg_common import (DIM, EPISODES, FEATURES, FLAG_SCORE, MOD_OF, MOD_SLICES, MODALITIES, SCALES, SCHEMA, WINDOW_S,
+from eg_common import (confirm_objects, merge_faces, DIM, EPISODES, FEATURES, FLAG_SCORE, MOD_OF, MOD_SLICES, MODALITIES, SCALES, SCHEMA, WINDOW_S,
                        YoloOnnx, audio_window, bootstrap_ap_diff, browser_frame, build_fusion_model, check_onnx_parity,
                        cut_at_fpr, export_fusion_onnx, face_window, flag_threshold_at_fpr, head_pose, hybrid_score,
                        make_synthetic_sessions, model_input, rule_score_matrix, set_onnx_metadata, summarize,
@@ -333,7 +333,7 @@ if USE_OEP:
 # %% [markdown]
 # ## 2. Trích đặc trưng OEP bằng đúng công thức của trình duyệt và server
 # - Khuôn mặt: MediaPipe BlazeFace short-range, 1 khung/giây → `face_window` (6 điểm mốc → yaw/pitch).
-# - Vật thể: khung 320 px làm mờ mặt, JPEG như trình duyệt, gửi mỗi 5–10 giây; YOLO hậu xử lý như server (letterbox giữa,
+# - Vật thể: khung 320 px làm mờ mặt, JPEG như trình duyệt, gửi mỗi 2 giây; YOLO hậu xử lý như server (letterbox giữa,
 #   **NMS trước khi đếm người thứ hai**); giữ kết quả 15 giây.
 # - Âm thanh: Silero VAD từng khung 512 mẫu, lấy xác suất mới nhất mỗi 100 ms, ngưỡng 0,6 như trình duyệt.
 # - Danh tính / trình duyệt / nhịp gõ / bài làm: OEP không có → mask = 0. Mục 5 tạo thêm bản **ghép nền vô hại** cho các
@@ -356,7 +356,7 @@ if USE_OEP and not HAS_YOLO:
     print("  Trên Kaggle: '+ Add Input' -> tab Upload -> tải file lên thành một dataset (để Private).")
 else:
     print("Mô hình vật thể:", YOLO_ONNX)
-EXTRACT_VERSION = "v2.1"
+EXTRACT_VERSION = "v2.2"   # v2.2: gộp hộp mặt trùng, khung vật thể mỗi 2 giây + xác nhận 2/3 khung
 
 
 def make_face_detector():
@@ -405,7 +405,7 @@ def extract_oep(subject: Path, yolo) -> dict | None:
     T = int(dur // WINDOW_S)
     face_samples = [[] for _ in range(T)]
     frames = []  # (giây, kết quả YOLO)
-    next_frame = pick.randint(5, 10)
+    next_frame = pick.randint(1, 2)
     for sec in range(int(dur)):
         cap.set(cv2.CAP_PROP_POS_MSEC, sec * 1000)
         ok, frame = cap.read()
@@ -417,7 +417,9 @@ def extract_oep(subject: Path, yolo) -> dict | None:
         if dets:
             b = dets[0].bounding_box
             yaw, pitch = head_pose([(k.x, k.y) for k in dets[0].keypoints])
-            s = {"count": len(dets), "yaw": yaw, "pitch": pitch, "cx": (b.origin_x + b.width / 2) / W,
+            n_faces = len(merge_faces([(d.bounding_box.origin_x, d.bounding_box.origin_y, d.bounding_box.width,
+                                        d.bounding_box.height) for d in dets]))
+            s = {"count": n_faces, "yaw": yaw, "pitch": pitch, "cx": (b.origin_x + b.width / 2) / W,
                  "cy": (b.origin_y + b.height / 2) / H, "size": b.width * b.height / (W * H), "conf": dets[0].categories[0].score}
         else:
             s = {"count": 0, "yaw": 0, "pitch": 0, "cx": 0, "cy": 0, "size": 0, "conf": 0}
@@ -428,7 +430,7 @@ def extract_oep(subject: Path, yolo) -> dict | None:
             boxes = [(d.bounding_box.origin_x / W, d.bounding_box.origin_y / H, d.bounding_box.width / W,
                       d.bounding_box.height / H) for d in dets]
             frames.append((sec, yolo.predict(browser_frame(frame, boxes))))
-            next_frame = sec + pick.randint(5, 10)
+            next_frame = sec + 2
     cap.release()
     det.close()
     flags, rms = vad_frames(video)
@@ -447,7 +449,7 @@ def extract_oep(subject: Path, yolo) -> dict | None:
         has_obj = j >= 0 and t1 - frames[j][0] <= 30
         if has_obj:
             age = t1 - frames[j][0]
-            v.update({g: (p if age <= 15 else 0.0) for g, p in frames[j][1].items()})
+            v.update({**{g: 0.0 for g in frames[j][1]}, **confirm_objects(frames[max(0, j - 15):j + 1], t1)})
             v["obj_age"] = age
         masks = {"face": bool(face_samples[k]), "audio": has_audio, "object": has_obj}
         X.append(model_input(v, masks))

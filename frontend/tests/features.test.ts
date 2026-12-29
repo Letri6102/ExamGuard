@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  audioWindow, faceWindow, headPose, keyTimings, keystrokeWindow, privatize, timeVsExpected, type KeyEvent,
+  audioWindow, faceWindow, headPose, keyTimings, keystrokeWindow, mergeFaces, privatize, timeVsExpected, type KeyEvent,
 } from "../src/monitor/features.ts";
 
 test("head pose frontal vs turned", () => {
@@ -58,4 +58,14 @@ test("audio and answer timing", () => {
   assert.equal(a.speech_ratio, 0.6);
   assert.ok(a.audio_energy > 0 && a.audio_energy < 1);
   assert.equal(timeVsExpected(10, 60), -5 / 3);
+});
+
+test("gộp hai hộp của cùng một đầu, giữ hai người ngồi cạnh", () => {
+  const face = { x: 0.35, y: 0.3, w: 0.29, h: 0.38 };       // số thật từ video thử: cả mặt + trán/tóc
+  const hair = { x: 0.45, y: 0.24, w: 0.16, h: 0.21 };
+  const one = mergeFaces([hair, face]);
+  assert.equal(one.length, 1);
+  assert.equal(one[0].w, face.w);
+  assert.deepEqual(one[0].dup, [hair]);                     // vẫn phải làm mờ cả vùng này
+  assert.equal(mergeFaces([face, { x: 0.62, y: 0.3, w: 0.2, h: 0.27 }]).length, 2);  // chạm mép không phải trùng
 });

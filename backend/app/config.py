@@ -69,6 +69,7 @@ class Settings:
     clip_max_bytes: int             # mỗi đoạn tối đa bao nhiêu byte
     clips_per_attempt: int          # trần số đoạn một phiên, để một phiên hỏng không ăn hết đĩa
     evidence_retention_days: int
+    sample_frame_seconds: float     # máy thí sinh gửi khung mẫu trung bình bao lâu một lần (tải YOLO tỉ lệ nghịch)
     reverify_min_seconds: int
     reverify_max_seconds: int
 
@@ -158,6 +159,7 @@ def load_settings() -> Settings:
         clip_max_bytes=_env("CLIP_MAX_BYTES", 8 * 1024 * 1024, int),
         clips_per_attempt=_env("CLIPS_PER_ATTEMPT", 60, int),
         evidence_retention_days=_env("EVIDENCE_RETENTION_DAYS", 30, int),
+        sample_frame_seconds=min(max(_env("SAMPLE_FRAME_SECONDS", 2.0, float), 1.0), 15.0),
         reverify_min_seconds=_env("REVERIFY_MIN_SECONDS", 60, int),
         reverify_max_seconds=_env("REVERIFY_MAX_SECONDS", 180, int),
         candidate_warnings=_env("CANDIDATE_WARNINGS", True, bool),

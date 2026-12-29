@@ -77,7 +77,8 @@ python loadtest/simulate_candidates.py -n 1000 --minutes 5
 2. **Công thức đặc trưng**: `frontend/src/monitor/features.ts` (bản chạy thật, hàm thuần, có test ở
    `frontend/tests/features.test.ts`) ↔ `notebooks/eg_common.py` (bản Python cho notebook 01/03/04). Sửa một bên
    phải sửa bên kia — `headPose`/`head_pose`, `faceWindow`/`face_window`, `keystrokeWindow`/`keystroke_window`,
-   `privatize`, `audioWindow`, `timeVsExpected`.
+   `privatize`, `audioWindow`, `timeVsExpected`, `mergeFaces`/`merge_faces`. Tương tự `pipeline.py::confirm_objects` ↔
+   `eg_common.py::confirm_objects`.
 3. **Baseline luật ngưỡng**: `backend/app/services/risk.py::RULES` ↔ `eg_common.py::rule_score` (+ `calibrate_model`,
    `hybrid_score`). Notebook 03 so sánh mô hình với chính bộ luật này, nên hai bản phải cùng trọng số.
 
@@ -121,7 +122,18 @@ Những bất biến đã mã hóa trong pipeline, đừng vô tình phá:
   `_save_evidence`: **không** được xoá sạch `st.burst` sau mỗi lần ghi (phần sau còn đang tới) và **không** được
   cắt theo thời điểm nhận (phần trước có `t_rel` sớm hơn tới 10 giây) — hai chỗ này trước đây làm ngược lại.
 - Dashboard chỉ nhận đẩy khi risk đổi ≥ 2 điểm hoặc sau 10 giây — đừng đổi thành đẩy mọi cửa sổ.
+- Vật thể phải có ở **≥ 2 khung gần nhau** mới tính (`confirm_objects`, điểm cao thứ hai). Khung mẫu gửi ~2 giây một
+  lần (`SAMPLE_FRAME_SECONDS`), nên quay lại "khung mới nhất ghi đè" sẽ vừa mất phát hiện vừa tăng cờ sai. Tải YOLO =
+  số thí sinh / `SAMPLE_FRAME_SECONDS` khung/giây.
+- `FaceTracker.detect` gộp hai hộp của cùng một đầu (BlazeFace hay trả vậy); hộp bị gộp vẫn nằm trong `dup` để làm mờ.
 - Hàng đợi khung có 2 mức ưu tiên: chùm sự kiện (`high`) luôn giữ, khung mẫu (`low`) bị bỏ khi quá tải.
+
+### Trang thử camera (`/test/camera`)
+
+`pages/test/CameraTest.tsx` + `routers/devtest.py`: bật camera, xem xác suất từng lớp, fps và tỉ lệ phát hiện của từng tình
+huống mà không tạo phiên thi. Dùng lại đúng `FaceTracker`, `blurredFrame`, `keystrokeWindow`, `YoloDetector` và `RuleScorer`
+của giờ thi — đừng cài lại công thức riêng ở đây, số đo sẽ lệch hệ thống thật. Không ghi CSDL, không lưu ảnh; cả nhóm
+`/api/dev/*` trả 404 khi `DEV_QUICK_LOGIN=0`. Chỉ chấm bằng luật mặt/vật thể/nhịp gõ, không chạy GRU và không có luật trình duyệt.
 
 ### Chấm rủi ro (`services/risk.py`)
 
@@ -155,6 +167,11 @@ Kaggle lẫn Colab; trên Kaggle thì OEP mount sẵn (notebook 03 bỏ hẳn b�
 `/kaggle/working` nên **phải Save Version**, và `proctor_yolo.onnx` / `keystroke_windows.parquet` /
 `oep_features_v2_<mã>.npz` được tìm cả trong `/kaggle/input` qua `find_input` — tải lên thành dataset là dùng được
 ngay, không chép tay. Đặc trưng OEP đã trích đáng tải lên lại: trích lại mất 30–60 phút.
+
+Notebook 02 trộn bốn nguồn (COCO, Open Images, FPI-Det, webcam tự quay) mà **mỗi nguồn chỉ ghi nhãn một phần lớp**. YOLO
+coi vật không có nhãn là nền, nên thêm nguồn mới thì phải qua mục 2d (`fill_split`: YOLO11m bù người/sách/laptop/tv);
+bỏ bước đó là làm hỏng lớp `person`, tức luật "người thứ hai". `PIXELATE_FACES` phải khớp trình duyệt đang chạy. Quyết
+định thay mô hình dựa vào mục 6b (webcam của **người chưa từng thấy**, chia theo người), không dựa vào AP ở mục 5.
 
 Notebook 09 đo **khoảng cách miền** của YOLO: notebook 02 huấn luyện trên COCO/Open Images *mô phỏng* mờ mặt,
 còn 09 chạy nó trên khung OEP thật đã qua đúng `browser_frame`. Nhãn ở **mức khung** (lớp nào có trong khung +

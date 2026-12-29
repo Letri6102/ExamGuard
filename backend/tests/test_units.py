@@ -394,3 +394,47 @@ def test_evidence_meta_sidecar(tmp_path):
     name, = p._save_evidence(st, flag_id=3)
     meta = evidence_meta(p.s, 7, name, 1)
     assert meta["t"] == 12.5 and meta["why"] == "PHONE" and meta["detections"] == [box]
+
+
+def test_confirm_objects():
+    """Khung mờ không xóa phát hiện trước đó; một khung nhận nhầm lẻ loi không được tính."""
+    from app.services.pipeline import confirm_objects
+
+    def run(confs, step=2.0):
+        seq = [(100 + i * step, {"obj_phone": c}) for i, c in enumerate(confs)]
+        return confirm_objects(seq, seq[-1][0])["obj_phone"]
+
+    assert run([0.8, 0.7, 0.1]) == 0.7           # trước đây khung cuối ghi đè thành 0,1
+    assert run([0.0, 0.9, 0.0]) == 0.0           # nhầm một khung
+    assert run([0.9, 0.9, 0.0, 0.0, 0.0, 0.0]) == 0.0  # cất đi rồi thì hết sau ~6 giây
+    assert run([0.0, 0.9]) == 0.9                # chưa đủ khung để đối chiếu
+    assert run([0.9, 0.0], step=20) == 0.0       # quá OBJECT_TTL thì bỏ
+    burst = [(100.0, {"obj_phone": c}) for c in [0.9, 0.8] + [0.0] * 8]
+    assert confirm_objects(burst, 100.0)["obj_phone"] == 0.8   # cả đoạn 10 khung tới cùng lúc
+
+
+def test_confirm_objects_matches_notebook():
+    import importlib.util
+    from pathlib import Path
+
+    from app.services import pipeline
+
+    path = Path(__file__).resolve().parents[2] / "notebooks" / "eg_common.py"
+    spec = importlib.util.spec_from_file_location("eg_common_test", path)
+    eg = importlib.util.module_from_spec(spec)
+    import os
+    cwd = os.getcwd()
+    os.chdir(path.parent)
+    try:
+        spec.loader.exec_module(eg)
+    finally:
+        os.chdir(cwd)
+    rng = random.Random(0)
+    for _ in range(200):
+        t, seq = 0.0, []
+        for _ in range(rng.randrange(1, 12)):
+            t += rng.uniform(0.1, 8)
+            seq.append((t, {"obj_phone": rng.random(), "obj_book": rng.random()}))
+        assert eg.confirm_objects(seq, t) == pipeline.confirm_objects(seq, t)
+    assert eg.merge_faces([(0.45, 0.24, 0.16, 0.21), (0.35, 0.3, 0.29, 0.38)]) == [1]
+    assert len(eg.merge_faces([(0.35, 0.3, 0.29, 0.38), (0.62, 0.3, 0.2, 0.27)])) == 2

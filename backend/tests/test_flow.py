@@ -411,3 +411,45 @@ def test_ai_features_per_exam(client):
     rv = c.post("/api/exam/reverify", files={"image": ("f.jpg", jpeg_bytes())}, headers=CH).json()
     assert rv["status"] == "SKIPPED"
     assert any(a["action"] == "exam_ai_features" for a in c.get("/api/admin/audit", headers=H).json())
+
+
+# ------------------------------------------------------------------ trang thử camera
+def _fake_yolo(path):
+    """ONNX tối giản, đầu ra cố định: một điện thoại 0,30 ở giữa ảnh 320."""
+    import numpy as np
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+    out = np.zeros((1, 6, 1), np.float32)
+    out[0, :, 0] = [160, 160, 40, 80, 0.0, 0.30]
+    g = helper.make_graph([helper.make_node("Constant", [], ["output0"], value=numpy_helper.from_array(out))], "g",
+                          [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 320, 320])],
+                          [helper.make_tensor_value_info("output0", TensorProto.FLOAT, [1, 6, 1])])
+    m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 17)], ir_version=8)
+    helper.set_model_props(m, {"names": "{0: 'person', 1: 'cell phone'}", "imgsz": "[320, 320]"})
+    onnx.save(m, str(path))
+
+
+def test_devtest_camera(client):
+    import cv2
+    import numpy as np
+
+    from app.config import DEFAULT_YOLO_CLASSES
+    from app.services.vision import YoloDetector
+    p = client.app.state.pipeline
+    jpg = cv2.imencode(".jpg", np.zeros((240, 320, 3), np.uint8))[1].tobytes()
+    assert client.post("/api/dev/detect", content=jpg).status_code == 503  # chưa có mô hình
+    path = client.app.state.settings.data_dir / "fake.onnx"
+    _fake_yolo(path)
+    p.detector = YoloDetector(path, DEFAULT_YOLO_CLASSES)
+    r = client.post("/api/dev/detect?conf=0.25", content=jpg).json()
+    assert r["groups"]["obj_phone"] == 0.3 and [b["group"] for b in r["boxes"]] == ["obj_phone"]
+    # conf chỉ đổi hộp được vẽ, không đổi xác suất
+    r = client.post("/api/dev/detect?conf=0.5&imgsz=640", content=jpg).json()
+    assert r["boxes"] == [] and r["groups"]["obj_phone"] == 0.3
+    assert client.post("/api/dev/detect", content=b"khong phai anh").status_code == 400
+    assert client.post("/api/dev/detect", content=b"x" * 1_000_001).status_code == 413
+    s = client.post("/api/dev/score", json={"values": {"obj_phone": 0.6}, "masks": {"object": 1}}).json()
+    assert s["score"] == 60 and s["reasons"][0]["code"] == "PHONE"
+    client.app.state.settings.dev_quick_login = False  # thi thật: cả nhóm API biến mất
+    assert client.get("/api/dev/info").status_code == 404
+    assert client.post("/api/dev/detect", content=jpg).status_code == 404

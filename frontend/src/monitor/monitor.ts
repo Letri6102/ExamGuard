@@ -1,7 +1,7 @@
 /**
  * Điều phối giám sát trên máy thí sinh (chỉ việc nhẹ; phần nặng ở server):
  *   BlazeFace 1 fps · VAD · nhịp gõ · sự kiện trình duyệt  -> vector 54 chiều mỗi 2 giây
- *   khung 320px đã làm mờ mặt mỗi 5–10 giây (ngẫu nhiên) + đoạn ±10 giây quanh sự kiện
+ *   khung 320px đã làm mờ mặt khoảng 2 giây một lần (SAMPLE_FRAME_SECONDS ở server) + đoạn ±10 giây quanh sự kiện
  *   (kèm hộp khuôn mặt để vẽ lên khung) + video ±10 giây KHÔNG mờ mặt cho vi phạm camera thấy được
  *   ảnh crop mặt mỗi 1–3 phút (ngẫu nhiên) + khi mặt xuất hiện lại -> FaceReg xác thực lại
  *   watchdog: giao diện làm bài chậm -> giảm tần suất (vẫn một luồng duy nhất)
@@ -47,6 +47,7 @@ type Opts = {
   questionArea: () => HTMLElement | null;
   reverify: { min: number; max: number };
   lowTier: boolean;
+  sampleSeconds?: number;    // nhịp gửi khung mẫu, do server quyết
   videoEvidence?: boolean;   // kỳ thi có ghi video đoạn vi phạm không (server quyết, xem /api/exam/state)
   features?: AiFeatures;
   onStatus: (s: MonitorStatus) => void;
@@ -289,7 +290,8 @@ export class ExamMonitor {
 
   private scheduleSample() {
     if (this.stopped) return;
-    const delay = (this.status.degraded ? rand(10, 15) : rand(5, 10)) * 1000;
+    const every = (this.o.sampleSeconds ?? 2) * (this.o.lowTier ? 2 : 1);
+    const delay = (this.status.degraded ? Math.max(rand(10, 15), every) : every * rand(0.75, 1.25)) * 1000;
     this.timers.push(window.setTimeout(async () => {
       await this.sendFrame(false, "sample").catch(() => {});
       this.scheduleSample();

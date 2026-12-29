@@ -29,6 +29,7 @@ log = logging.getLogger("examguard.pipeline")
 
 OBJECT_GROUPS = ["obj_phone", "obj_book", "obj_headphone", "obj_person_extra", "obj_screen"]
 OBJECT_TTL = 15.0      # kết quả vật thể còn hiệu lực bao lâu (giây)
+OBJECT_CONFIRM_S = 6.0  # xác nhận vật thể trên các khung nhận trong khoảng này (hoặc 3 khung cuối nếu gửi thưa)
 # Luật chỉ server phát hiện được (trình duyệt không biết) -> đẩy cảnh báo tức thời cho thí sinh.
 # Các hành vi trình duyệt tự phát hiện (rời tab, dán, mất mặt...) được cảnh báo ngay trên máy, không qua server.
 SERVER_WARNINGS = ("PHONE", "PERSON_EXTRA", "HEADPHONE", "BOOK", "SCREEN")
@@ -58,6 +59,7 @@ class AttemptState:
     id_score: float = 0.0
     id_new: bool = False
     objects: dict[str, tuple[float, float]] = field(default_factory=dict)  # nhóm -> (xác suất, thời điểm)
+    recent_objects: deque = field(default_factory=lambda: deque(maxlen=64))  # (thời điểm nhận, {nhóm: xác suất})
     last_frame_at: float = 0.0
     open_flag: int | None = None
     flag_reasons: Counter = field(default_factory=Counter)
@@ -160,6 +162,7 @@ class Pipeline:
                 st.features = dict(feats)
                 if not feats.get("objects", True):
                     st.objects.clear()
+                    st.recent_objects.clear()
                     st.burst.clear()
 
     def forget(self, attempt_id: int) -> None:
@@ -395,7 +398,8 @@ class Pipeline:
             self.frame_stats["hi" if f.get("hi") else "lo"] += 1
             st.last_frame_at = now
             if res:
-                for g, conf in res.items():
+                st.recent_objects.append((now, res))
+                for g, conf in confirm_objects(st.recent_objects, now).items():
                     st.objects[g] = (conf, now)
             if f.get("hi") and self.s.evidence_frames == "flagged":
                 # chỉ giữ tạm trong RAM, ghi xuống đĩa khi có cờ
@@ -413,6 +417,23 @@ class Pipeline:
         return {"bus": self.bus.stats(), "scorer": self.scorer.name, "yolo": self.detector is not None,
                 "active_attempts": len(self.states), "frames_processed": dict(self.frame_stats),
                 "latency_p50": pct(0.5), "latency_p95": pct(0.95), "latency_p99": pct(0.99)}
+
+
+def confirm_objects(recent, now: float) -> dict[str, float]:
+    """Gộp kết quả YOLO của vài khung gần nhất. Khớp notebooks/eg_common.py::confirm_objects.
+
+    Lấy điểm cao THỨ HAI của mỗi nhóm: vật phải có ở ít nhất 2 khung mới tính. Nhờ vậy một khung mờ không xóa mất
+    phát hiện trước đó, và một khung nhận nhầm riêng lẻ không đủ gắn cờ (gửi khung càng dày càng nhiều cơ hội nhầm).
+    Chưa đủ 3 khung (vừa vào thi, máy chậm gửi thưa) thì không có gì để đối chiếu: lấy điểm cao nhất.
+    """
+    live = [(t, r) for t, r in recent if now - t <= OBJECT_TTL]
+    fresh = [r for t, r in live if now - t <= OBJECT_CONFIRM_S]
+    use = fresh if len(fresh) >= 3 else [r for _, r in live[-3:]]
+    out = {}
+    for g in {g for r in use for g in r}:
+        confs = sorted((r.get(g, 0.0) for r in use), reverse=True)
+        out[g] = confs[1] if len(confs) >= 3 else confs[0]
+    return out
 
 
 def _finite(v) -> bool:

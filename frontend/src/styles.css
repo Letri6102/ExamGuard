@@ -460,3 +460,21 @@ button.switch[aria-checked="true"]::after { transform: translateX(20px); }
 .det-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px;
   border: 1px solid; color: var(--ink-2); background: var(--surface-2); }
 .det-chip i { width: 8px; height: 8px; border-radius: 2px; }
+
+/* ---------- Trang thử camera ---------- */
+.camtest { max-width: 1200px; }
+.camtest-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 860px) { .camtest-grid { grid-template-columns: minmax(0, 1fr); } }
+.camtest .cam-preview { object-fit: contain; }
+.cam-overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.cam-idle { position: absolute; inset: 0; display: grid; place-items: center; color: #cbd5e1; }
+.cam-count { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); padding: 6px 16px; border-radius: 999px;
+  color: #fff; font-weight: 700; font-size: 18px; background: #334155; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cam-count.rec { background: #dc2626; }
+.camtest-options { display: flex; flex-wrap: wrap; gap: 12px 18px; margin: 14px 0 8px; }
+.sig { display: grid; grid-template-columns: minmax(0, 1fr) 90px 44px 76px; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.sig-bar { position: relative; height: 8px; border-radius: 999px; background: var(--line); }
+.sig-bar i { display: block; height: 100%; border-radius: 999px; background: var(--brand); }
+.sig-bar u { position: absolute; left: 50%; top: -3px; bottom: -3px; width: 2px; background: var(--muted); }
+.sig.hit { color: var(--bad); font-weight: 600; }
+.sig.hit .sig-bar i { background: var(--bad); }

@@ -44,6 +44,30 @@ export const median = (a: number[]) => {
 };
 
 // ---------------------------------------------------------------- khuôn mặt theo cửa sổ
+export type FaceBox = { x: number; y: number; w: number; h: number };
+
+/** Hai hộp chồng nhau từ mức này (theo diện tích hộp nhỏ) là cùng một đầu người. */
+export const SAME_FACE_OVERLAP = 0.15;
+
+/**
+ * BlazeFace hay trả hai hộp cho CÙNG một đầu (cả mặt + trán/tóc), làm luật "từ 2 khuôn mặt" báo nhầm.
+ * Gộp hộp nhỏ vào hộp lớn; hộp bị gộp nằm trong `dup` để khi làm mờ vẫn che cả vùng đó.
+ * Khớp notebooks/eg_common.py::merge_faces.
+ */
+export function mergeFaces<T extends FaceBox>(faces: T[]): (T & { dup?: FaceBox[] })[] {
+  const out: (T & { dup?: FaceBox[] })[] = [];
+  for (const f of [...faces].sort((a, b) => b.w * b.h - a.w * a.h)) {
+    const same = out.find((g) => {
+      const w = Math.min(f.x + f.w, g.x + g.w) - Math.max(f.x, g.x);
+      const h = Math.min(f.y + f.h, g.y + g.h) - Math.max(f.y, g.y);
+      return w > 0 && h > 0 && w * h >= SAME_FACE_OVERLAP * f.w * f.h;
+    });
+    if (same) same.dup = [...(same.dup ?? []), { x: f.x, y: f.y, w: f.w, h: f.h }];
+    else out.push({ ...f });
+  }
+  return out;
+}
+
 export type FaceSample = { t: number; count: number; yaw: number; pitch: number; cx: number; cy: number; size: number; conf: number };
 
 export function faceWindow(samples: FaceSample[]): Record<string, number> {

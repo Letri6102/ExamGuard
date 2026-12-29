@@ -13,7 +13,7 @@ from sqlalchemy import select
 from . import db as dbmod
 from .config import ROOT_DIR, Settings, load_settings
 from .models import User
-from .routers import admin, analysis, auth, exam, proctor
+from .routers import admin, analysis, auth, devtest, exam, proctor
 from .security import hash_password, random_code
 from .services.bus import Hub, InMemoryBus, RedisBus
 from .services.facereg import FaceRegClient
@@ -70,7 +70,7 @@ def create_app(settings: Settings | None = None, bus=None) -> FastAPI:
     app.state.settings = s
     app.add_middleware(CORSMiddleware, allow_origins=s.cors_origins, allow_credentials=False,
                        allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"])
-    for r in (auth.router, admin.router, exam.router, proctor.router, analysis.router, exam.ws_router, proctor.ws_router):
+    for r in (auth.router, admin.router, exam.router, proctor.router, analysis.router, devtest.router, exam.ws_router, proctor.ws_router):
         app.include_router(r)
 
     @app.get("/api/health")

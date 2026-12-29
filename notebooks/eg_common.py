@@ -58,6 +58,41 @@ def head_pose(kps) -> tuple[float, float]:
     return float(np.clip(yaw, -90, 90)), float(np.clip(pitch, -60, 60))
 
 
+SAME_FACE_OVERLAP = 0.15   # khớp frontend/src/monitor/features.ts
+
+
+def merge_faces(boxes: list) -> list[int]:
+    """boxes: [(x, y, w, h)]. BlazeFace hay trả hai hộp cho cùng một đầu; trả chỉ số các hộp giữ lại (lớn trước).
+
+    Khớp features.ts::mergeFaces. Chỉ dùng để ĐẾM mặt; làm mờ thì vẫn phải che mọi hộp gốc."""
+    keep: list[int] = []
+    for i in sorted(range(len(boxes)), key=lambda k: -boxes[k][2] * boxes[k][3]):
+        x, y, w, h = boxes[i]
+        for j in keep:
+            X, Y, W, H = boxes[j]
+            iw, ih = min(x + w, X + W) - max(x, X), min(y + h, Y + H) - max(y, Y)
+            if iw > 0 and ih > 0 and iw * ih >= SAME_FACE_OVERLAP * w * h:
+                break
+        else:
+            keep.append(i)
+    return keep
+
+
+OBJECT_TTL, OBJECT_CONFIRM_S = 15.0, 6.0   # khớp backend/app/services/pipeline.py
+
+
+def confirm_objects(recent, now: float) -> dict[str, float]:
+    """recent: [(giây, {nhóm: xác suất})] theo thời gian. Bản sao của pipeline.confirm_objects: vật phải có ở ≥ 2 khung."""
+    live = [(t, r) for t, r in recent if 0 <= now - t <= OBJECT_TTL]
+    fresh = [r for t, r in live if now - t <= OBJECT_CONFIRM_S]
+    use = fresh if len(fresh) >= 3 else [r for _, r in live[-3:]]
+    out = {}
+    for g in {g for r in use for g in r}:
+        confs = sorted((r.get(g, 0.0) for r in use), reverse=True)
+        out[g] = confs[1] if len(confs) >= 3 else confs[0]
+    return out
+
+
 def face_window(samples: list[dict]) -> dict:
     """samples: [{count, yaw, pitch, cx, cy, size, conf}] trong một cửa sổ 2 giây."""
     n = len(samples) or 1
@@ -646,16 +681,15 @@ def synth_session(sid: int, T: int, cheat: bool, tier: str, rng, ks_bona=None, k
             else:
                 k += 8
 
-    # --- vật thể: khung mẫu mỗi 5–10 giây, server giữ kết quả 15 giây
+    # --- vật thể: khung mẫu ~2 giây (mỗi cửa sổ một khung), server chỉ tính vật có ở ≥ 2 trong 3 khung cuối
     obj_mask = np.zeros(T)
     if rng.random() < .7:
-        frame_at = np.cumsum(rng.integers(3, 6, T // 3 + 2))
-        last = np.searchsorted(frame_at, t_all, side="right") - 1
-        src = frame_at[np.maximum(last, 0)]
-        age = np.where(last >= 0, np.minimum((t_all - src) * WINDOW_S + rng.uniform(0, 1.5, T), 30), 30)
-        held = (last >= 0) & (age <= 15)
+        age = rng.uniform(0, 2.0, T)
+        age[0] = 30                                   # chưa có khung nào trong cửa sổ đầu
+        prev = lambda k: np.vstack([np.zeros((k, objs.shape[1])), objs[:max(T - k, 0)]])[:T]  # noqa: E731
+        trio = np.sort(np.stack([objs, prev(1), prev(2)]), axis=0)
         for j, g in enumerate(OBJECT_COLS):
-            V[held, FI[g]] = objs[src[held], j]
+            V[1:, FI[g]] = trio[1, 1:, j]             # điểm cao thứ hai trong 3 khung cuối
         V[:, FI["obj_age"]] = age
         obj_mask = (age < 30).astype(float)
 

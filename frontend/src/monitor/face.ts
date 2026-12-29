@@ -1,8 +1,8 @@
 /** Dò mặt BlazeFace (MediaPipe Tasks, WASM tự phục vụ ở /mediapipe/wasm) + làm mờ mặt + cắt ảnh mặt. */
 import { FaceDetector, FilesetResolver } from "@mediapipe/tasks-vision";
-import { headPose, type Pt } from "./features";
+import { headPose, mergeFaces, type FaceBox, type Pt } from "./features";
 
-export type Face = { x: number; y: number; w: number; h: number; score: number; kps: Pt[] }; // tọa độ chuẩn hóa 0..1
+export type Face = { x: number; y: number; w: number; h: number; score: number; kps: Pt[]; dup?: FaceBox[] }; // tọa độ chuẩn hóa 0..1
 
 export class FaceTracker {
   private det: FaceDetector | null = null;
@@ -29,14 +29,14 @@ export class FaceTracker {
     this.lastMs = performance.now() - t0;
     const W = video.videoWidth;
     const H = video.videoHeight;
-    return res.detections.map((d) => {
+    return mergeFaces(res.detections.map((d) => {
       const b = d.boundingBox!;
       return {
         x: b.originX / W, y: b.originY / H, w: b.width / W, h: b.height / H,
         score: d.categories?.[0]?.score ?? 0,
         kps: (d.keypoints || []).map((k) => ({ x: k.x, y: k.y })),
       };
-    }).sort((a, b) => b.w * b.h - a.w * a.h);
+    }));
   }
 
   /** Đo tốc độ trên máy thí sinh (dùng để xếp hạng máy, C5). */
@@ -68,7 +68,7 @@ export function blurredFrame(video: HTMLVideoElement, faces: Face[], width = 320
   const ctx = c.getContext("2d")!;
   ctx.drawImage(video, 0, 0, W, H);
   const tiny = document.createElement("canvas");
-  for (const f of faces) {
+  for (const f of faces.flatMap((x): FaceBox[] => [x, ...(x.dup ?? [])])) { // gồm cả hộp trùng đã gộp
     const cx = (f.x + f.w / 2) * W;
     const cy = (f.y + f.h / 2) * H;
     const w = f.w * W * 1.5;

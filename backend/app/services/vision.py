@@ -52,6 +52,7 @@ class YoloDetector:
         size = inp.shape[2] if isinstance(inp.shape[2], int) else int(ast.literal_eval(meta.get("imgsz", "[640]"))[0])
         self.size = int(size)
         self.dynamic_batch = not isinstance(inp.shape[0], int)
+        self.dynamic_size = not isinstance(inp.shape[2], int)
         self.group_ids: dict[str, list[int]] = {}
         for g, labels in groups.items():
             ids = [i for i, n in self.names.items() if n in labels]
@@ -60,23 +61,24 @@ class YoloDetector:
         self.person_ids = [i for i, n in self.names.items() if n == "person"]
         log.info("YOLO %s: %d lớp, ảnh %d, nhóm dùng được: %s", path.name, len(self.names), self.size, list(self.group_ids))
 
-    def _letterbox(self, img: np.ndarray) -> np.ndarray:
+    def _letterbox(self, img: np.ndarray, size: int | None = None) -> np.ndarray:
+        size = size or self.size
         h, w = img.shape[:2]
-        s = self.size / max(h, w)
+        s = size / max(h, w)
         nh, nw = int(round(h * s)), int(round(w * s))
-        canvas = np.full((self.size, self.size, 3), 114, np.uint8)
-        top, left = (self.size - nh) // 2, (self.size - nw) // 2
+        canvas = np.full((size, size, 3), 114, np.uint8)
+        top, left = (size - nh) // 2, (size - nw) // 2
         canvas[top:top + nh, left:left + nw] = cv2.resize(img, (nw, nh))
         return canvas
 
-    def _run(self, jpegs: list[bytes]) -> tuple[list[np.ndarray | None], list[tuple[int, int] | None]]:
+    def _run(self, jpegs: list[bytes], imgsz: int | None = None) -> tuple[list[np.ndarray | None], list[tuple[int, int] | None]]:
         """Giải mã + suy luận theo lô. Trả đầu ra thô của từng khung (None nếu ảnh hỏng) và kích thước gốc (h, w)."""
         imgs, sizes = [], []
         for data in jpegs:
             img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
             sizes.append(img.shape[:2] if img is not None else None)
             if img is not None:
-                imgs.append(self._letterbox(img))
+                imgs.append(self._letterbox(img, imgsz))
         if not imgs:
             return [None] * len(jpegs), sizes
         x = np.stack(imgs)[..., ::-1].transpose(0, 3, 1, 2).astype(np.float32) / 255.0
@@ -91,10 +93,16 @@ class YoloDetector:
         outs, _ = self._run(jpegs)
         return [self._summarize(o) if o is not None else None for o in outs]
 
-    def detect(self, jpegs: list[bytes]) -> list[tuple[dict[str, float] | None, list[dict]]]:
-        """Như `predict`, kèm danh sách hộp [{group, label, conf, box: [x1, y1, x2, y2] chuẩn hóa 0..1}] cho mỗi khung."""
-        outs, sizes = self._run(jpegs)
-        return [(self._summarize(o), self._boxes(o, sz)) if o is not None else (None, []) for o, sz in zip(outs, sizes)]
+    def detect(self, jpegs: list[bytes], conf: float = BOX_CONF,
+               imgsz: int | None = None) -> list[tuple[dict[str, float] | None, list[dict]]]:
+        """Như `predict`, kèm danh sách hộp [{group, label, conf, box: [x1, y1, x2, y2] chuẩn hóa 0..1}] cho mỗi khung.
+
+        `conf` và `imgsz` chỉ trang thử camera (routers/devtest.py) đổi; pipeline luôn dùng giá trị mặc định.
+        """
+        if not self.dynamic_size:
+            imgsz = None
+        outs, sizes = self._run(jpegs, imgsz)
+        return [(self._summarize(o), self._boxes(o, sz, conf, imgsz)) if o is not None else (None, []) for o, sz in zip(outs, sizes)]
 
     def _orient(self, o: np.ndarray) -> np.ndarray:
         o = np.asarray(o)
@@ -103,17 +111,19 @@ class YoloDetector:
             o = o.T  # một số bản xuất ONNX để [N, 4+nc]
         return o  # [4 + nc, N]
 
-    def _boxes(self, o: np.ndarray, size: tuple[int, int]) -> list[dict]:
+    def _boxes(self, o: np.ndarray, size: tuple[int, int], conf: float = BOX_CONF,
+               imgsz: int | None = None) -> list[dict]:
         """Hộp của các lớp thuộc nhóm theo dõi, sau NMS từng nhóm, quy từ ảnh letterbox về ảnh gốc."""
         h, w = size
-        s = self.size / max(h, w)
-        top, left = (self.size - round(h * s)) // 2, (self.size - round(w * s)) // 2
+        side = imgsz or self.size
+        s = side / max(h, w)
+        top, left = (side - round(h * s)) // 2, (side - round(w * s)) // 2
         boxes_xywh, cls = o[:4].T, o[4:]
         out: list[dict] = []
         for g, ids in self.group_ids.items():
             sub = cls[ids]
             sc, best = sub.max(axis=0), sub.argmax(axis=0)
-            m = sc > BOX_CONF
+            m = sc > conf
             if not m.any():
                 continue
             b = boxes_xywh[m]
