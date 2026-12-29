@@ -436,5 +436,48 @@ def test_confirm_objects_matches_notebook():
             t += rng.uniform(0.1, 8)
             seq.append((t, {"obj_phone": rng.random(), "obj_book": rng.random()}))
         assert eg.confirm_objects(seq, t) == pipeline.confirm_objects(seq, t)
+    from app.services import vision
+    e2e, raw = np.random.default_rng(0).random((9, 6)).astype(np.float32), np.random.default_rng(1).random((7, 40))
+    for o in (e2e, raw, raw.T):
+        assert np.array_equal(eg.yolo_raw(o, 3), vision.yolo_raw(o, 3))
     assert eg.merge_faces([(0.45, 0.24, 0.16, 0.21), (0.35, 0.3, 0.29, 0.38)]) == [1]
     assert len(eg.merge_faces([(0.35, 0.3, 0.29, 0.38), (0.62, 0.3, 0.2, 0.27)])) == 2
+
+
+def test_yolo26_output_layouts(tmp_path):
+    """Mô hình xuất kiểu không cần NMS ([N, 6] xyxy) phải cho kết quả y hệt dạng thô; bản notebook cũng vậy."""
+    import cv2
+
+    from app.config import DEFAULT_YOLO_CLASSES
+    from app.services.vision import YoloDetector, yolo_raw
+
+    names = ["person", "cell phone", "book"]
+    p = tmp_path / "raw.onnx"
+    make_yolo_onnx(str(p), names)
+    # cùng các vật như make_yolo_onnx (trừ hộp trùng, đầu này tự bỏ), dòng cuối là đệm toàn 0
+    rows = np.array([[60, 20, 140, 180, 0.9, 0], [210, 20, 290, 180, 0.7, 0], [145, 175, 175, 225, 0.66, 1], [0] * 6], np.float32)
+    m = onnx.load(str(p))
+    m.graph.initializer[0].CopyFrom(helper.make_tensor("const", TensorProto.FLOAT, [1, 4, 6], rows.flatten()))
+    m.graph.output[0].CopyFrom(helper.make_tensor_value_info("output0", TensorProto.FLOAT, [1, 4, 6]))
+    helper.set_model_props(m, {"names": str(dict(enumerate(names))), "imgsz": "[480, 480]", "end2end": "True"})
+    q = tmp_path / "e2e.onnx"
+    onnx.save(m, str(q))
+    jpg = cv2.imencode(".jpg", np.zeros((240, 320, 3), np.uint8))[1].tobytes()
+    a, b = (YoloDetector(x, DEFAULT_YOLO_CLASSES).detect([jpg])[0] for x in (p, q))
+    assert a[0] == pytest.approx(b[0])
+    assert [(x["group"], x["conf"], x["box"]) for x in a[1]] == [(x["group"], x["conf"], x["box"]) for x in b[1]]
+
+    # mô hình 2 lớp: cả hai dạng đều có chiều 6, chỉ metadata phân biệt được
+    raw = np.zeros((6, 9), np.float32)
+    assert yolo_raw(raw, 2) is raw and yolo_raw(raw.T, 2).shape == (6, 9)
+    assert yolo_raw(rows, 2, end2end=True)[5, 2] == pytest.approx(0.66)
+    assert yolo_raw(np.zeros((0, 6), np.float32), 3).shape == (7, 0)
+
+
+def test_frame_width_follows_model():
+    from app.services.vision import YoloDetector
+
+    det = YoloDetector.__new__(YoloDetector)
+    for size, want in ((320, 320), (480, 480), (640, 480), (256, 320)):
+        det.size = size
+        assert det.frame_width == want

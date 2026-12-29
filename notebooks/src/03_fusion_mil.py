@@ -429,7 +429,7 @@ def extract_oep(subject: Path, yolo) -> dict | None:
         if yolo and sec >= next_frame:
             boxes = [(d.bounding_box.origin_x / W, d.bounding_box.origin_y / H, d.bounding_box.width / W,
                       d.bounding_box.height / H) for d in dets]
-            frames.append((sec, yolo.predict(browser_frame(frame, boxes))))
+            frames.append((sec, yolo.predict(browser_frame(frame, boxes, min(480, max(320, yolo.size))))))
             next_frame = sec + 2
     cap.release()
     det.close()

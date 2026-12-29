@@ -274,7 +274,7 @@ import ast
 
 import onnxruntime as ort
 
-from eg_common import YOLO_GROUPS, letterbox, nms, yolo_summarize
+from eg_common import YOLO_GROUPS, letterbox, nms, yolo_raw, yolo_summarize
 
 # Thư mục chứa mô hình, thử theo đúng thứ tự này TRƯỚC khi dò tự động. Dataset nằm chỗ lạ thì thêm vào đây:
 # trên Kaggle, panel Input bên phải -> chuột phải file -> Copy file path, rồi dán phần THƯ MỤC vào danh sách.
@@ -324,11 +324,14 @@ _meta = _sess.get_modelmeta().custom_metadata_map
 NAMES = {int(k): str(v).lower() for k, v in ast.literal_eval(_meta["names"]).items()}
 ISZ = int(_inp.shape[2] if isinstance(_inp.shape[2], int) else ast.literal_eval(_meta.get("imgsz", "[320]"))[0])
 print("Lớp của mô hình:", NAMES, "| ảnh", ISZ)
+if min(480, max(320, ISZ)) != WIDTH:   # giờ thi trình duyệt gửi khung theo cỡ ảnh mô hình (vision.py::frame_width)
+    raise SystemExit(f"DỪNG: mô hình chạy ảnh {ISZ} px nhưng khung ở mục 1 lấy cỡ {WIDTH} px. Đặt WIDTH = {min(480, max(320, ISZ))} "
+                     "rồi chạy lại từ đầu, nếu không số đo sẽ lệch giờ thi thật.")
 
 
 def raw_output(bgr: np.ndarray) -> np.ndarray:
     x = letterbox(bgr, ISZ)[..., ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
-    return np.asarray(_sess.run(None, {_inp.name: x})[0][0])
+    return yolo_raw(_sess.run(None, {_inp.name: x})[0][0], len(NAMES), _meta.get("end2end", "").lower() == "true")
 
 
 def boxes_of(o: np.ndarray, conf: float = 0.25) -> list[tuple[int, float, tuple[float, float, float, float]]]:
@@ -351,7 +354,8 @@ def boxes_of(o: np.ndarray, conf: float = 0.25) -> list[tuple[int, float, tuple[
     return out
 
 
-PRED_JSON = RUN / f"pred_{SAMP_SIG}.json"
+# Tên file mang mã của mô hình: thay proctor_yolo.onnx là dự đoán lại, không dùng nhầm kết quả của bản cũ.
+PRED_JSON = RUN / f"pred_{SAMP_SIG}_{hashlib.sha1(Path(YOLO_ONNX).read_bytes()).hexdigest()[:8]}.json"
 if PRED_JSON.exists():
     preds = json.loads(PRED_JSON.read_text(encoding="utf-8"))
 else:

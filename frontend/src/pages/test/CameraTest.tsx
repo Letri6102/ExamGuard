@@ -19,9 +19,9 @@ import { CLEAN, LOW_CONF, ratePerSecond, RULE_CONF, SIGNALS, summarize, type Row
 
 type Box = { group: string; label: string; conf: number; box: number[] };
 type Detect = { groups: Record<string, number>; boxes: Box[]; ms: number };
-type Info = { yolo: boolean; dynamic_size: boolean; classes: string[]; scorer: string; scorer_validated: boolean; flag_threshold: number };
+type Info = { yolo: boolean; dynamic_size: boolean; frame_width: 320 | 480; classes: string[]; scorer: string; scorer_validated: boolean; flag_threshold: number };
 type Reason = { code: string; label: string; weight: number };
-type Config = { mode: "fast" | "exam"; imgsz: 320 | 640; blur: boolean; conf: number };
+type Config = { mode: "fast" | "exam"; imgsz: 320 | 480 | 640; blur: boolean; conf: number };
 type SavedRow = Row & { id: number; cfg: string };
 type Perf = { yoloFps: number; serverMs: number; roundMs: number; faceFps: number; faceMs: number; camFps: number; size: string };
 
@@ -62,7 +62,10 @@ export default function CameraTest() {
   const recTimer = useRef(0);
 
   useEffect(() => {
-    api<Info>(null, "/api/dev/info").then(setInfo).catch((e) => setErr(e.status === 404
+    api<Info>(null, "/api/dev/info").then((i) => {
+      setInfo(i);
+      setCfg((c) => ({ ...c, imgsz: i.frame_width }));   // mặc định đúng cỡ giờ thi
+    }).catch((e) => setErr(e.status === 404
       ? "Trang này chỉ mở khi server chạy với DEV_QUICK_LOGIN=1." : errorText(e)));
     return () => window.clearInterval(recTimer.current);
   }, []);
@@ -300,13 +303,13 @@ export default function CameraTest() {
             <Choice label="Nhịp chạy" value={cfg.mode} disabled={!!phase} onChange={(mode) => setCfg({ ...cfg, mode })}
               options={[["fast", "Nhanh nhất"], ["exam", "Như giờ thi"]]} />
             <Choice label="Cỡ ảnh" value={cfg.imgsz} disabled={!!phase || !info?.dynamic_size} onChange={(imgsz) => setCfg({ ...cfg, imgsz })}
-              options={[[320, "320 px"], [640, "640 px"]]} />
+              options={[[320, "320 px"], [480, "480 px"], [640, "640 px"]]} />
             <Choice label="Khuôn mặt" value={cfg.blur ? 1 : 0} disabled={!!phase} onChange={(b) => setCfg({ ...cfg, blur: !!b })}
               options={[[1, "Làm mờ"], [0, "Không mờ"]]} />
             <Choice label="Vẽ hộp từ" value={cfg.conf} disabled={false} onChange={(conf) => setCfg({ ...cfg, conf })}
               options={[[0.1, "0,10"], [0.25, "0,25"], [0.5, "0,50"]]} />
           </div>
-          <p className="muted">Giờ thi dùng 320 px và làm mờ mặt. Các lựa chọn khác chỉ để so sánh.</p>
+          <p className="muted">Giờ thi dùng {info?.frame_width ?? 320} px và làm mờ mặt. Các lựa chọn khác chỉ để so sánh.</p>
         </Card>
 
         <Card title="Tín hiệu" subtitle="Vạch đứng là ngưỡng của luật (0,50)."

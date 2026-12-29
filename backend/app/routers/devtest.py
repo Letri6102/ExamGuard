@@ -30,6 +30,7 @@ def info(request: Request):
     p = request.app.state.pipeline
     det: YoloDetector | None = p.detector
     return {"yolo": det is not None, "yolo_size": det.size if det else None,
+            "frame_width": det.frame_width if det else 320,
             "dynamic_size": bool(det and det.dynamic_size),
             "classes": list(det.names.values()) if det else [], "groups": list(det.group_ids) if det else [],
             "scorer": p.scorer.name, "scorer_validated": bool(getattr(p.scorer, "validated", True)),
@@ -40,8 +41,8 @@ def info(request: Request):
 @router.post("/detect")
 async def detect(request: Request, conf: float = Query(0.25, ge=0.01, le=0.95), imgsz: int = Query(320)):
     """Thân request là một ảnh JPEG. Trả xác suất từng nhóm, các hộp và thời gian xử lý ở server (ms)."""
-    if imgsz not in (320, 640):
-        raise HTTPException(400, "imgsz phải là 320 hoặc 640.")
+    if imgsz not in (320, 480, 640):
+        raise HTTPException(400, "imgsz phải là 320, 480 hoặc 640.")
     det: YoloDetector | None = request.app.state.pipeline.detector
     if det is None:
         raise HTTPException(503, "Chưa có mô hình YOLO (backend/models/proctor_yolo.onnx).")

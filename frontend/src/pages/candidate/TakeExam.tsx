@@ -126,6 +126,7 @@ export default function TakeExam() {
         tracker: tr, answerFeatures: () => answerFeaturesRef.current(), questionArea: () => qArea.current,
         reverify: st.reverify, lowTier: st.attempt.device_tier === "low", videoEvidence: !!st.video_evidence,
         sampleSeconds: st.sample_seconds,
+        frameWidth: st.frame_width,
         features: st.ai_features, onStatus: setMon,
         onWarning,
         warnings: {

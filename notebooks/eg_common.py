@@ -786,11 +786,28 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou: float = 0.5) -> list[int]:
     return keep
 
 
-def yolo_summarize(o: np.ndarray, names: dict[int, str]) -> dict[str, float]:
+def yolo_raw(o: np.ndarray, nc: int, end2end: bool = False) -> np.ndarray:
+    """Đưa đầu ra một ảnh về [4 + nc, N] (cx, cy, w, h, điểm từng lớp), dù mô hình xuất kiểu nào.
+
+    YOLO11 và YOLO26 mặc định đã là dạng đó. YOLO26 xuất kiểu không cần NMS (`nms=False`, hoặc bản Ultralytics đầu tiên
+    có YOLO26) trả [N, 6] = x1, y1, x2, y2, điểm, lớp. Mô hình đúng 2 lớp thì hai dạng cùng có số 6: dựa vào metadata.
+    """
+    o = np.asarray(o)
+    rows = 4 + nc
+    if o.shape[1] == 6 and (end2end or rows not in (6, o.shape[0])):
+        out = np.zeros((rows, len(o)), np.float32)
+        out[0], out[1] = (o[:, 0] + o[:, 2]) / 2, (o[:, 1] + o[:, 3]) / 2
+        out[2], out[3] = o[:, 2] - o[:, 0], o[:, 3] - o[:, 1]
+        c = o[:, 5].astype(int)
+        ok = np.flatnonzero((c >= 0) & (c < nc))
+        out[4 + c[ok], ok] = o[ok, 4]
+        return out
+    return o.T if o.shape[0] != rows and o.shape[1] == rows else o   # một số bản xuất ONNX để [N, 4+nc]
+
+
+def yolo_summarize(o: np.ndarray, names: dict[int, str], end2end: bool = False) -> dict[str, float]:
     """Đầu ra thô một ảnh [4+nc, N] -> xác suất theo nhóm. Người thứ hai: phải NMS, nếu không một người thành nhiều người."""
-    rows = 4 + len(names)
-    if o.shape[0] != rows and o.shape[1] == rows:
-        o = o.T
+    o = yolo_raw(o, len(names), end2end)
     boxes, cls = o[:4].T, o[4:]
     res = {}
     for g, labels in YOLO_GROUPS.items():
@@ -835,11 +852,12 @@ class YoloOnnx:
         meta = self.sess.get_modelmeta().custom_metadata_map
         self.input_name = inp.name
         self.names = {int(k): str(v).lower() for k, v in ast.literal_eval(meta["names"]).items()}
+        self.end2end = meta.get("end2end", "").lower() == "true"
         self.size = int(inp.shape[2] if isinstance(inp.shape[2], int) else ast.literal_eval(meta.get("imgsz", "[640]"))[0])
 
     def predict(self, bgr: np.ndarray) -> dict[str, float]:
         x = letterbox(bgr, self.size)[..., ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255.0
-        return yolo_summarize(np.asarray(self.sess.run(None, {self.input_name: x})[0][0]), self.names)
+        return yolo_summarize(np.asarray(self.sess.run(None, {self.input_name: x})[0][0]), self.names, self.end2end)
 
 
 def browser_frame(bgr: np.ndarray, boxes: list[tuple[float, float, float, float]], width: int = 320) -> np.ndarray:

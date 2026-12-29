@@ -171,7 +171,11 @@ ngay, không chép tay. Đặc trưng OEP đã trích đáng tải lên lại: t
 Notebook 02 trộn bốn nguồn (COCO, Open Images, FPI-Det, webcam tự quay) mà **mỗi nguồn chỉ ghi nhãn một phần lớp**. YOLO
 coi vật không có nhãn là nền, nên thêm nguồn mới thì phải qua mục 2d (`fill_split`: YOLO11m bù người/sách/laptop/tv);
 bỏ bước đó là làm hỏng lớp `person`, tức luật "người thứ hai". `PIXELATE_FACES` phải khớp trình duyệt đang chạy. Quyết
-định thay mô hình dựa vào mục 6b (webcam của **người chưa từng thấy**, chia theo người), không dựa vào AP ở mục 5.
+định thay mô hình dựa vào mục 6b (webcam của **người chưa từng thấy**, chia theo người), không dựa vào AP ở mục 5. Notebook so
+nhiều mô hình (`CANDIDATES`: YOLO11n, YOLO26n/s) và tự chọn; mỗi mô hình lưu ở `yolo_candidates/<mã dữ liệu>/` để chạy tiếp
+được. Đầu ra YOLO có hai dạng (thô `[4+nc, N]`, hoặc `[N, 6]` không cần NMS của YOLO26): `vision.py::yolo_raw` ↔
+`eg_common.py::yolo_raw` quy về một dạng. Bề ngang khung máy thí sinh gửi đi theo cỡ ảnh của mô hình
+(`YoloDetector.frame_width`, 320–480, qua `/api/exam/state`); đổi cỡ thì tải YOLO tăng theo (480 px ≈ 2,3 lần 320 px).
 
 Notebook 09 đo **khoảng cách miền** của YOLO: notebook 02 huấn luyện trên COCO/Open Images *mô phỏng* mờ mặt,
 còn 09 chạy nó trên khung OEP thật đã qua đúng `browser_frame`. Nhãn ở **mức khung** (lớp nào có trong khung +

@@ -3,7 +3,7 @@
 `predict` trả xác suất theo nhóm (điện thoại, sách, tai nghe, người thứ hai, màn hình phụ) — thứ duy nhất pipeline
 chấm rủi ro dùng. `detect` trả thêm các hộp phát hiện (tọa độ chuẩn hóa theo ảnh gốc) để vẽ lên khung bằng chứng cho
 giám thị xem. Khung hình được xử lý xong là bỏ (trừ khi giữ làm bằng chứng cho cờ, xem pipeline). Mô hình huấn luyện ở notebooks/02_yolo_proctor.ipynb;
-mô hình COCO gốc (yolo11n.onnx) cũng dùng được cho điện thoại/sách/người/laptop.
+mô hình COCO gốc (yolo11n.onnx, yolo26n.onnx) cũng dùng được cho điện thoại/sách/người/laptop.
 """
 from __future__ import annotations
 
@@ -39,6 +39,25 @@ def nms(boxes: np.ndarray, scores: np.ndarray, iou: float = 0.5) -> list[int]:
     return keep
 
 
+def yolo_raw(o: np.ndarray, nc: int, end2end: bool = False) -> np.ndarray:
+    """Đưa đầu ra một ảnh về [4 + nc, N] (cx, cy, w, h, điểm từng lớp), dù mô hình xuất kiểu nào.
+
+    YOLO11 và YOLO26 mặc định đã là dạng đó. YOLO26 xuất kiểu không cần NMS (`nms=False`, hoặc bản Ultralytics đầu tiên
+    có YOLO26) trả [N, 6] = x1, y1, x2, y2, điểm, lớp. Mô hình đúng 2 lớp thì hai dạng cùng có số 6: dựa vào metadata.
+    """
+    o = np.asarray(o)
+    rows = 4 + nc
+    if o.shape[1] == 6 and (end2end or rows not in (6, o.shape[0])):
+        out = np.zeros((rows, len(o)), np.float32)
+        out[0], out[1] = (o[:, 0] + o[:, 2]) / 2, (o[:, 1] + o[:, 3]) / 2
+        out[2], out[3] = o[:, 2] - o[:, 0], o[:, 3] - o[:, 1]
+        c = o[:, 5].astype(int)
+        ok = np.flatnonzero((c >= 0) & (c < nc))
+        out[4 + c[ok], ok] = o[ok, 4]
+        return out
+    return o.T if o.shape[0] != rows and o.shape[1] == rows else o   # một số bản xuất ONNX để [N, 4+nc]
+
+
 class YoloDetector:
     def __init__(self, path: Path, groups: dict[str, list[str]]):
         import onnxruntime as ort
@@ -51,6 +70,7 @@ class YoloDetector:
         self.names = {int(k): str(v).lower() for k, v in names.items()}
         size = inp.shape[2] if isinstance(inp.shape[2], int) else int(ast.literal_eval(meta.get("imgsz", "[640]"))[0])
         self.size = int(size)
+        self.end2end = meta.get("end2end", "").lower() == "true"
         self.dynamic_batch = not isinstance(inp.shape[0], int)
         self.dynamic_size = not isinstance(inp.shape[2], int)
         self.group_ids: dict[str, list[int]] = {}
@@ -60,6 +80,11 @@ class YoloDetector:
                 self.group_ids[g] = ids
         self.person_ids = [i for i, n in self.names.items() if n == "person"]
         log.info("YOLO %s: %d lớp, ảnh %d, nhóm dùng được: %s", path.name, len(self.names), self.size, list(self.group_ids))
+
+    @property
+    def frame_width(self) -> int:
+        """Bề ngang khung máy thí sinh nên gửi: bằng cỡ ảnh mô hình, trong khoảng 320–480 để giữ băng thông."""
+        return min(480, max(320, self.size))
 
     def _letterbox(self, img: np.ndarray, size: int | None = None) -> np.ndarray:
         size = size or self.size
@@ -106,10 +131,9 @@ class YoloDetector:
 
     def _orient(self, o: np.ndarray) -> np.ndarray:
         o = np.asarray(o)
-        rows = 4 + len(self.names) if self.names else None
-        if (rows and o.shape[0] != rows and o.shape[1] == rows) or (not rows and o.shape[0] > o.shape[1]):
-            o = o.T  # một số bản xuất ONNX để [N, 4+nc]
-        return o  # [4 + nc, N]
+        if not self.names:
+            return o.T if o.shape[0] > o.shape[1] else o
+        return yolo_raw(o, len(self.names), self.end2end)  # [4 + nc, N]
 
     def _boxes(self, o: np.ndarray, size: tuple[int, int], conf: float = BOX_CONF,
                imgsz: int | None = None) -> list[dict]:
@@ -136,7 +160,6 @@ class YoloDetector:
         return sorted(out, key=lambda d: -d["conf"])[:MAX_BOXES]
 
     def _summarize(self, o: np.ndarray) -> dict[str, float]:
-        o = self._orient(o)
         boxes_xywh, cls = o[:4].T, o[4:]
         res = {}
         for g, ids in self.group_ids.items():

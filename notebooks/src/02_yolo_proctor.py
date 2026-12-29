@@ -8,7 +8,7 @@
 #
 # **Dữ liệu (tự tải bằng FiftyOne):**
 # - COCO 2017 — person, cell phone, book, laptop, tv (giấy phép ảnh theo Flickr, nhãn CC BY 4.0).
-# - Open Images V7 — Headphones (COCO không có) và Mobile phone (nhãn CC BY 4.0).
+# - Open Images V7 — Headphones (COCO không có), Mobile phone và Book (nhãn CC BY 4.0).
 # - FPI-Det (ICASSP 2026) — người đang dùng điện thoại, tải ~1,1 GB từ Google Drive. Ảnh là **khung người cắt từ camera
 #   giám sát**, không phải webcam, nên mục 2b cắt lại quanh đầu + điện thoại cho gần khung webcam. Repo ghi giấy phép
 #   MIT, nhưng ảnh gốc đến từ cuộc thi DataFountain 506: kiểm tra lại trước khi công bố bài hoặc dùng thương mại.
@@ -30,11 +30,16 @@
 # | Phải bật trước | *Settings → Accelerator → GPU*, **và *Settings → Internet → On*** (Kaggle đòi xác thực số điện thoại) | chọn runtime GPU |
 # | Vì sao cần Internet | FiftyOne **tải COCO + Open Images trong lúc chạy**; tắt mạng là mục 1 chết | |
 #
-# Thời gian: nhiều ảnh hơn bản cũ (45–70 phút trên T4 cho riêng phần huấn luyện), nên dự trù vài giờ cả tải dữ liệu.
-# Giảm `MAX_PER_CLASS` / `EPOCHS` để chạy thử nhanh.
+# **So nhiều mô hình:** mục 4 huấn luyện lần lượt YOLO11n, YOLO26n, YOLO26s (danh sách `CANDIDATES`) trên cùng dữ liệu,
+# mục 6b chọn bản tốt nhất và chỉ ghi đè `proctor_yolo.onnx` khi nó hơn bản cũ. Mỗi mô hình huấn luyện xong được lưu
+# ngay vào `yolo_candidates/`, nên mất phiên thì chạy lại là làm tiếp, không huấn luyện lại từ đầu.
+#
+# Thời gian: bản một mô hình cũ mất 45–70 phút huấn luyện trên T4; nay nhiều ảnh hơn và 4 mô hình, nên có thể phải chạy
+# nhiều phiên. Muốn nhanh thì bớt `CANDIDATES`, hoặc giảm `MAX_PER_CLASS` / `EPOCHS` để chạy thử.
 
 # %%
-!pip -q install ultralytics fiftyone onnx onnxruntime opencv-python-headless "gdown>=6.1"
+!pip -q install -U ultralytics
+!pip -q install fiftyone onnx onnxruntime opencv-python-headless "gdown>=6.1"
 
 # %%
 import os
@@ -76,10 +81,13 @@ print("Thư mục kết quả:", OUT, "| thư mục làm việc:", WORK)
 CLASSES = ["person", "cell phone", "book", "laptop", "tv", "headphones"]
 MAX_PER_CLASS = 2500       # số ảnh tối đa mỗi lớp lấy từ mỗi nguồn
 EPOCHS = 60
-IMGSZ = 320                # đúng kích thước khung trình duyệt gửi lên
 SEED = 0
 
-BASE_MODEL = "yolo11n.pt"  # muốn thử "yolo11s.pt" thì đo lại tốc độ CPU của server trước
+# (trọng số khởi đầu, cỡ ảnh). Cỡ ảnh cũng là bề ngang khung trình duyệt gửi: server tự báo cho máy thí sinh theo
+# mô hình đang chạy (vision.py::frame_width, 320–480). Dòng đầu là mốc để so tốc độ.
+CANDIDATES = [("yolo11n.pt", 320), ("yolo26n.pt", 320), ("yolo26s.pt", 320), ("yolo26n.pt", 480)]
+MAX_COST = 2.5             # không chọn mô hình chậm hơn mốc quá số lần này: server chịu ít thí sinh đi đúng chừng đó lần
+MAX_FALSE = 0.01           # tỉ lệ khung báo nhầm tối đa mỗi lớp trên webcam
 # Phải khớp trình duyệt đang chạy: main hiện pixel hóa mặt trước khi gửi (face.ts::blurredFrame) -> True.
 # Bản trình duyệt gửi khung rõ mặt -> đặt False.
 PIXELATE_FACES = True
@@ -105,7 +113,7 @@ OI_MAP = {"Headphones": "headphones", "Mobile phone": "cell phone", "Book": "boo
           # Open Images ghi nhãn cụ thể nhất: người thường là Man/Woman chứ không phải Person. Thiếu các dòng này thì
           # người trong ảnh trở thành "nền" và dạy sai lớp person.
           "Man": "person", "Woman": "person", "Boy": "person", "Girl": "person"}
-OI_CLASSES = {"headphones": "Headphones", "phone": "Mobile phone"}
+OI_CLASSES = {"headphones": "Headphones", "phone": "Mobile phone", "book": "Book"}
 
 parts = []
 for split in ("train", "validation"):
@@ -173,7 +181,7 @@ import cv2
 import numpy as np
 from tqdm.auto import tqdm
 
-PHONE = CLASSES.index("cell phone")
+PHONE, BOOK, HEADPHONES = (CLASSES.index(c) for c in ("cell phone", "book", "headphones"))
 IMG_EXT = {".jpg", ".jpeg", ".png"}
 VID_EXT = {".webm", ".mp4", ".avi", ".mov", ".mkv"}
 
@@ -297,17 +305,22 @@ if USE_FPI:
 # ## 2c. Ảnh webcam tự quay
 # **Quay:** 15–20 người, bằng webcam laptop như lúc thi, có đồng thuận. Mỗi người vài đoạn 20–40 giây:
 # - `co`: điện thoại **luôn** nằm trong khung: lưng máy, màn hình, áp tai, để thấp, che một phần, đang di chuyển.
-# - `khong`: tay không, cốc, ví, máy tính bỏ túi, sổ. Phần này giúp giảm báo oan.
+# - `sach`: sách, vở hoặc tờ giấy luôn trong khung: cầm lên, mở trên bàn, đọc lén.
+# - `tainghe`: đang đeo tai nghe: chụp tai, có dây, không dây; thử cả lúc quay đầu và lúc tóc che một phần.
+# - `khong`: không có cả ba thứ trên: tay không, cốc, ví, máy tính bỏ túi. Phần này giúp giảm báo oan.
 #
 # **Đặt file** (Drive: `MyDrive/examguard/`; Kaggle: tải lên thành dataset rồi Add Input):
 # ```
 # phone_webcam/raw/P01/co/quay1.webm
-# phone_webcam/raw/P01/khong/quay2.webm
+# phone_webcam/raw/P01/sach/quay2.webm
+# phone_webcam/raw/P01/tainghe/quay3.webm
+# phone_webcam/raw/P01/khong/quay4.webm
 # ```
 # **Hai lượt chạy:**
-# 1. Ô dưới tách khung, dùng YOLO-World **đề xuất** hộp điện thoại, ghi ra `phone_webcam/can_soat/`.
-# 2. Mở `can_soat` bằng CVAT, Label Studio hoặc labelImg (định dạng YOLO), **sửa từng hộp**, lưu thành
-#    `phone_webcam/da_soat/` (giữ nguyên tên file và có `classes.txt`), rồi chạy lại notebook.
+# 1. Ô dưới tách khung, dùng YOLO-World **đề xuất** một hộp cho vật chính của đoạn, ghi ra `phone_webcam/can_soat/`.
+# 2. Mở `can_soat` bằng CVAT, Label Studio hoặc labelImg (định dạng YOLO), **sửa từng hộp và vẽ đủ cả ba lớp** (quay
+#    điện thoại mà đang đeo tai nghe thì phải vẽ cả tai nghe), lưu thành `phone_webcam/da_soat/` (giữ nguyên tên file và
+#    có `classes.txt`), rồi chạy lại notebook. Lớp không có tên trong `classes.txt` thì coi như chưa soát và không đo.
 #
 # Chỉ `da_soat` được dùng để huấn luyện. Hộp máy đề xuất mà chưa ai soát thì không dùng: mô hình đó cũng có thể trượt
 # đúng những góc cầm khó, là thứ ta đang muốn dạy.
@@ -354,22 +367,26 @@ def frames_of(path: Path):
     cap.release()
 
 
+WEB_KINDS = {"co": PHONE, "sach": BOOK, "tainghe": HEADPHONES, "khong": None}   # thư mục quay -> vật luôn có mặt
+WEB_CLASSES = [PHONE, BOOK, HEADPHONES]
+
+
 def propose_webcam(raw: Path, dst: Path, detect) -> int:
-    """raw/<người>/{co,khong}/* -> dst/{images,labels}. `detect(img)` trả hộp điện thoại (x0,y0,x1,y1) hoặc None."""
+    """raw/<người>/<loại>/* -> dst/{images,labels}. `detect(img, lớp)` trả hộp (x0,y0,x1,y1) hoặc None."""
     for kind in ("images", "labels"):
         (dst / kind).mkdir(parents=True, exist_ok=True)
-    (dst / "classes.txt").write_text("cell phone\n")
+    (dst / "classes.txt").write_text("\n".join(CLASSES[c] for c in WEB_CLASSES) + "\n")
     n = 0
     for person in sorted(p for p in raw.iterdir() if p.is_dir()):
-        for kind in ("co", "khong"):
+        for kind, cls in WEB_KINDS.items():
             for f in sorted((person / kind).glob("*")):
                 if f.suffix.lower() not in IMG_EXT | VID_EXT:
                     continue
                 for ms, img in frames_of(f):
                     name = re.sub(r"[^A-Za-z0-9_-]+", "-", f"{person.name.replace('__', '_')}__{kind}__{f.stem}_{ms:07d}")
-                    b = detect(img) if kind == "co" else None
+                    b = detect(img, cls) if cls is not None else None
                     h, w = img.shape[:2]
-                    line = "" if b is None else (f"0 {(b[0] + b[2]) / 2 / w:.6f} {(b[1] + b[3]) / 2 / h:.6f} "
+                    line = "" if b is None else (f"{WEB_CLASSES.index(cls)} {(b[0] + b[2]) / 2 / w:.6f} {(b[1] + b[3]) / 2 / h:.6f} "
                                                  f"{(b[2] - b[0]) / w:.6f} {(b[3] - b[1]) / h:.6f}")
                     cv2.imwrite(str(dst / "images" / f"{name}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 95])
                     (dst / "labels" / f"{name}.txt").write_text(line)
@@ -386,39 +403,46 @@ def split_people(people: list[str]) -> set[str]:
     return set(people[:max(1, round(len(people) * WEB_TEST_FRAC))])
 
 
-def load_reviewed(src: Path) -> list[tuple[str, bool, Path, list]]:
-    """-> [(người, có điện thoại, file ảnh, hộp)]. Nhãn mâu thuẫn với thư mục quay thì dừng để người soát sửa."""
+def load_reviewed(src: Path) -> tuple[list[tuple[str, set, Path, list]], set]:
+    """-> ([(người, các lớp có mặt, file ảnh, hộp)], các lớp đã soát). Nhãn mâu thuẫn với thư mục quay thì dừng."""
     names = src / "classes.txt"
     if not names.exists():
         raise SystemExit(f"DỪNG: thiếu {names} nên không biết số thứ tự lớp nghĩa là gì.")
-    phone_ids = {i for i, c in enumerate(names.read_text(encoding="utf-8").split("\n")) if c.strip().lower() == "cell phone"}
-    if not phone_ids:
+    ids = {i: CLASSES.index(c.strip().lower()) for i, c in enumerate(names.read_text(encoding="utf-8").split("\n"))
+           if c.strip().lower() in CLASSES}
+    done = set(ids.values()) & set(WEB_CLASSES)
+    if PHONE not in done:
         raise SystemExit(f"DỪNG: {names} không có lớp 'cell phone'.")
     out, bad = [], []
     for f in sorted((src / "images").iterdir()):
         part = f.stem.split("__")
-        if f.suffix.lower() not in IMG_EXT or len(part) < 3 or part[1] not in ("co", "khong"):
+        if f.suffix.lower() not in IMG_EXT or len(part) < 3 or part[1] not in WEB_KINDS:
             continue
+        want = WEB_KINDS[part[1]]
+        if want is not None and want not in done:
+            raise SystemExit(f"DỪNG: có ảnh quay '{part[1]}' nhưng {names} thiếu lớp '{CLASSES[want]}'.")
         img = cv2.imread(str(f))
         if img is None:
             continue
         h, w = img.shape[:2]
-        boxes = [b for b in read_labels(src / "labels" / f"{f.stem}.txt", w, h) if b[0] in phone_ids]
-        if bool(boxes) != (part[1] == "co"):
+        boxes = [(ids[b[0]], *b[1:]) for b in read_labels(src / "labels" / f"{f.stem}.txt", w, h) if b[0] in ids]
+        has = {b[0] for b in boxes} & done
+        if (want is None and has) or (want is not None and want not in has):
             bad.append(f.name)
             continue
-        out.append((part[0], bool(boxes), f, [(PHONE, *b[1:]) for b in boxes]))
+        out.append((part[0], has, f, boxes))
     if bad:
-        raise SystemExit(f"DỪNG: {len(bad)} ảnh có nhãn mâu thuẫn ('co' mà không có hộp, hoặc 'khong' mà có hộp), ví dụ "
-                         f"{bad[:5]}. Vẽ thêm hộp, hoặc xóa ảnh nếu điện thoại không thấy được.")
-    return out
+        raise SystemExit(f"DỪNG: {len(bad)} ảnh có nhãn mâu thuẫn (thiếu hộp của vật chính, hoặc 'khong' mà có hộp), ví dụ "
+                         f"{bad[:5]}. Vẽ thêm hộp, hoặc xóa ảnh nếu không thấy được vật.")
+    return out, done
 
 
 # %%
-web_test: list[tuple[str, bool, Path]] = []   # (người, có điện thoại, ảnh gốc) — chỉ dùng ở mục 6b
+web_test: list[tuple[str, set, Path]] = []   # (người, các lớp có mặt, ảnh gốc) — chỉ dùng ở mục 6b
+web_done: set[int] = set()                   # các lớp người soát đã vẽ đủ
 reviewed, raw_dir = find_dir("phone_webcam/da_soat"), find_dir("phone_webcam/raw")
 if reviewed:
-    items = load_reviewed(reviewed)
+    items, web_done = load_reviewed(reviewed)
     test_people = split_people(list({p for p, *_ in items}))
     n_train = 0
     for person, has, f, boxes in items:
@@ -430,23 +454,27 @@ if reviewed:
             write_example("train", f"web{k}_{f.stem}", img, boxes)
         n_train += 1
     print(f"Webcam: {n_train} ảnh huấn luyện (×{WEB_REPEAT}), {len(web_test)} ảnh kiểm tra của {sorted(test_people)}")
+    print("Lớp đã soát:", [CLASSES[c] for c in sorted(web_done)])
     if not n_train:
         print("!! Chưa đủ 4 người: toàn bộ ảnh webcam chỉ dùng để KIỂM TRA, mô hình chưa học từ webcam.")
 elif raw_dir:
     from ultralytics import YOLOWorld
 
     world = YOLOWorld("yolov8l-worldv2.pt")
-    world.set_classes(["cell phone", "smartphone", "back of a smartphone"])
+    PROMPTS = [(PHONE, "cell phone"), (PHONE, "smartphone"), (PHONE, "back of a smartphone"), (BOOK, "book"),
+               (BOOK, "notebook"), (BOOK, "sheet of paper"), (HEADPHONES, "headphones"), (HEADPHONES, "earphones")]
+    world.set_classes([t for _, t in PROMPTS])
 
-    def detect_phone(img):
+    def detect_main(img, cls):
         b = world.predict(img, conf=0.05, imgsz=640, verbose=False)[0].boxes
-        return b.xyxy[int(b.conf.argmax())].tolist() if len(b) else None
+        found = [(cf, xy) for k, cf, xy in zip(b.cls.tolist(), b.conf.tolist(), b.xyxy.tolist()) if PROMPTS[int(k)][0] == cls]
+        return max(found)[1] if found else None
 
     dst = OUT / "phone_webcam" / "can_soat"
     if dst.exists():
         print("Đã có", dst, "- không ghi đè, vì có thể đang soát dở. Xóa thư mục này nếu muốn tách khung lại.")
     else:
-        print(propose_webcam(raw_dir, dst, detect_phone), "khung cần soát ->", dst)
+        print(propose_webcam(raw_dir, dst, detect_main), "khung cần soát ->", dst)
     print("!! Ảnh webcam CHƯA được dùng ở lượt này. Soát xong, lưu thành phone_webcam/da_soat rồi chạy lại.")
 else:
     print("!! Chưa có ảnh webcam tự quay (phone_webcam/raw). Mục 6b sẽ không đo được kết quả trên webcam.")
@@ -486,6 +514,8 @@ def fill_split(split: str, predict) -> int:
             lab = EXPORT / "labels" / split / f"{p.stem}.txt"
             h, w = im.shape[:2]
             have = read_labels(lab, w, h)
+            if p.stem.startswith("web"):   # người soát đã vẽ đủ các lớp này, máy không được thêm
+                found = [f for f in found if f[0] not in web_done]
             full = fill_missing(have, found)
             if len(full) > len(have):
                 added += len(full) - len(have)
@@ -511,10 +541,13 @@ for sp in ("train", "val"):
     print(sp, "- số hộp bù thêm:", fill_split(sp, teacher_predict))
 
 # %% [markdown]
-# ## 3. Làm mờ mặt + thu nhỏ 320 px + JPEG 0,7 — giống hệt khung thí sinh gửi lên
+# ## 3. Làm mờ mặt + thu nhỏ + JPEG 0,7 — giống hệt khung thí sinh gửi lên
 # Dò mặt bằng YuNet (OpenCV Zoo, MIT). Tọa độ nhãn YOLO là tỉ lệ nên không đổi khi thu nhỏ ảnh.
 # Điện thoại giơ trước mặt có thể bị xóa mất cùng khuôn mặt; khi đó nhãn của nó cũng phải bỏ, nếu không ta bắt mô hình
-# "thấy" điện thoại trong một mảng ô vuông. `PIXELATE_FACES = False` thì bỏ qua bước làm mờ.
+# "thấy" điện thoại trong một mảng ô vuông. Tai nghe nhét tai cũng vậy; tai nghe chụp to thì vẫn còn vệt nên giữ nhãn.
+# `PIXELATE_FACES = False` thì bỏ qua bước làm mờ.
+#
+# Mỗi cỡ ảnh trong `CANDIDATES` có một bộ riêng (`export_320`, `export_480`), làm từ cùng ảnh gốc.
 
 # %%
 YUNET = WORK / "face_detection_yunet_2023mar.onnx"
@@ -551,124 +584,204 @@ def hidden_share(b: tuple, zones: list[tuple]) -> float:
                default=0.0)
 
 
-def like_browser(img: np.ndarray) -> tuple[np.ndarray, list[tuple]]:
-    """Đúng khung mà server nhận: (tùy chọn) mờ mặt, cạnh dài 320 px. Bước JPEG 0,7 nằm ở lúc ghi file."""
-    zones = []
+def erased(b: tuple, zones: list[tuple]) -> bool:
+    """b = (lớp, x0, y0, x1, y1). Vật có bị việc làm mờ mặt xóa mất không?"""
+    if hidden_share(b[1:], zones) < 0.7:
+        return False
+    if b[0] == PHONE:
+        return True
+    # mỗi vùng mờ còn 6×8 = 48 ô: tai nghe dưới 4 ô thì không còn hình gì để học
+    biggest = max((z[2] - z[0]) * (z[3] - z[1]) for z in zones)
+    return b[0] == HEADPHONES and (b[3] - b[1]) * (b[4] - b[2]) < 4 / 48 * biggest
+
+
+def shrink(img: np.ndarray, size: int) -> np.ndarray:
+    s = size / max(img.shape[:2])
+    return cv2.resize(img, (int(img.shape[1] * s), int(img.shape[0] * s)), interpolation=cv2.INTER_AREA) if s < 1 else img
+
+
+def like_browser(img: np.ndarray, size: int) -> np.ndarray:
+    """Đúng khung mà server nhận: (tùy chọn) mờ mặt, cạnh dài `size` px, JPEG 0,7."""
     if PIXELATE_FACES:
-        img, zones = pixelate_faces(img)
-    s = IMGSZ / max(img.shape[:2])
-    if s < 1:
-        img = cv2.resize(img, (int(img.shape[1] * s), int(img.shape[0] * s)), interpolation=cv2.INTER_AREA)
-    return img, zones
+        img, _ = pixelate_faces(img)
+    return cv2.imdecode(cv2.imencode(".jpg", shrink(img, size), [cv2.IMWRITE_JPEG_QUALITY, 70])[1], cv2.IMREAD_COLOR)
 
 
 # %%
-faces_total = phones_hidden = 0
-for p in tqdm(sorted((EXPORT / "images").rglob("*.jpg"))):
-    img = cv2.imread(str(p))
-    if img is None:
-        continue
-    h, w = img.shape[:2]
-    img, zones = like_browser(img)
-    faces_total += len(zones)
-    if zones:
+SIZES = sorted({z for _, z in CANDIDATES})
+
+
+def data_dir(size: int) -> Path:
+    return WORK / f"export_{size}"
+
+
+def build_sets() -> dict:
+    """EXPORT (ảnh gốc) -> một bộ đã mờ mặt cho mỗi cỡ ảnh. Không đụng ảnh gốc nên chạy lại ô này được."""
+    n = {"mặt": 0, "nhãn điện thoại bị che": 0, "nhãn tai nghe bị che": 0}
+    for size in SIZES:
+        shutil.rmtree(data_dir(size), ignore_errors=True)
+        for split in ("train", "val"):
+            for kind in ("images", "labels"):
+                (data_dir(size) / kind / split).mkdir(parents=True)
+        (data_dir(size) / "dataset.yaml").write_text(json.dumps(   # JSON cũng là YAML hợp lệ
+            {"path": str(data_dir(size).resolve()), "train": "images/train", "val": "images/val",
+             "names": CLASSES}))
+    for p in tqdm(sorted((EXPORT / "images").rglob("*.jpg"))):
+        img = cv2.imread(str(p))
+        if img is None:
+            continue
+        h, w = img.shape[:2]
         lab = EXPORT / "labels" / p.parent.name / f"{p.stem}.txt"
-        lines = lab.read_text().splitlines() if lab.exists() else []
-        keep = [ln for ln, b in zip(lines, read_labels(lab, w, h)) if b[0] != PHONE or hidden_share(b[1:], zones) < 0.7]
-        if len(keep) < len(lines):
-            phones_hidden += len(lines) - len(keep)
-            lab.write_text("\n".join(keep))
-    cv2.imwrite(str(p), img, [cv2.IMWRITE_JPEG_QUALITY, 70])
-print("Đã làm mờ", faces_total, "khuôn mặt; bỏ", phones_hidden, "nhãn điện thoại bị che mất")
+        lines = [ln for ln in (lab.read_text().splitlines() if lab.exists() else []) if len(ln.split()) >= 5]
+        zones = []
+        if PIXELATE_FACES:
+            img, zones = pixelate_faces(img)
+        n["mặt"] += len(zones)
+        keep = []
+        for ln, b in zip(lines, read_labels(lab, w, h)):
+            if zones and erased(b, zones):
+                n["nhãn điện thoại bị che" if b[0] == PHONE else "nhãn tai nghe bị che"] += 1
+            else:
+                keep.append(ln)
+        for size in SIZES:
+            cv2.imwrite(str(data_dir(size) / "images" / p.parent.name / p.name), shrink(img, size), [cv2.IMWRITE_JPEG_QUALITY, 70])
+            (data_dir(size) / "labels" / p.parent.name / f"{p.stem}.txt").write_text("\n".join(keep))
+    return n
+
+
+print(build_sets())
 
 # %% [markdown]
-# ## 4. Huấn luyện (mặc định YOLO11n: nhẹ, chạy CPU được trên server khi chưa có GPU)
+# ## 4. Huấn luyện từng mô hình trong `CANDIDATES`
+# Mỗi mô hình xong là lưu `.pt` + `.onnx` + điểm theo lớp vào `yolo_candidates/<mã dữ liệu>/`. Chạy lại với cùng dữ liệu
+# thì bỏ qua mô hình đã xong. Mã dữ liệu đổi khi ảnh hoặc nhãn huấn luyện đổi, nên không bao giờ lẫn kết quả hai bộ.
+# Trên Kaggle: tải cả thư mục `yolo_candidates` của phiên trước lên thành dataset rồi Add Input để làm tiếp.
+#
+# Xuất ONNX: batch động (server gom 32–64 khung/lần), tên lớp nằm trong metadata `names`.
 
 # %%
-model = YOLO(BASE_MODEL)  # khởi tạo từ trọng số COCO
-res = model.train(data=str(EXPORT / "dataset.yaml"), imgsz=IMGSZ, epochs=EPOCHS, batch=64, seed=SEED, patience=15,
-                  project=str(WORK / "runs"), name="proctor", exist_ok=True, mosaic=1.0, degrees=5, hsv_v=0.5, fliplr=0.5)
-best = Path(res.save_dir) / "weights" / "best.pt"
-# Giữ cả .pt: ONNX không tinh chỉnh lại được, mà notebook 09 cần tinh chỉnh từ ĐÚNG trọng số này
-# (khởi tạo lại từ yolo11n.pt sẽ là mô hình khác, so sánh thành vô nghĩa).
-shutil.copy(best, OUT / "proctor_yolo.pt")
-print(best, "->", OUT / "proctor_yolo.pt")
+import hashlib
+
+import onnx
+
+
+def data_signature() -> str:
+    """Không băm nhãn do YOLO11m bù: GPU khác có thể lệch vài số lẻ, làm mất khả năng chạy tiếp."""
+    h = hashlib.sha256(json.dumps([PIXELATE_FACES, EPOCHS, SEED, CLASSES]).encode())
+    for p in sorted((EXPORT / "images").rglob("*.jpg")):
+        h.update(f"{p.parent.name}/{p.name}".encode())
+    # Chỉ tính nhãn webcam dùng để HUẤN LUYỆN: thêm người chỉ để kiểm tra thì đo lại, không phải huấn luyện lại.
+    train = [p for p in sorted((reviewed / "labels").glob("*.txt")) if p.stem.split("__")[0] not in test_people] if reviewed else []
+    if train:
+        h.update((reviewed / "classes.txt").read_bytes())
+    for p in train:
+        h.update(p.name.encode() + p.read_bytes())
+    return h.hexdigest()[:10]
+
+
+DATA_SIG = data_signature()
+CAND_DIR = OUT / "yolo_candidates" / DATA_SIG
+CAND_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def cand_name(base: str, size: int) -> str:
+    return f"{Path(base).stem}_{size}"
+
+
+def train_candidate(base: str, size: int) -> dict:
+    name = cand_name(base, size)
+    done = CAND_DIR / f"{name}.json"          # ghi SAU CÙNG: có file này nghĩa là .pt và .onnx đã đủ
+    if not done.exists():
+        prev = find_dir(f"yolo_candidates/{DATA_SIG}")
+        if prev and prev != CAND_DIR and (prev / done.name).exists():
+            for ext in ("pt", "onnx", "json"):
+                shutil.copy(prev / f"{name}.{ext}", CAND_DIR / f"{name}.{ext}")
+    if done.exists():
+        print("Đã có", name, "- bỏ qua huấn luyện")
+        return json.loads(done.read_text())
+    data = str(data_dir(size) / "dataset.yaml")
+    res = YOLO(base).train(data=data, imgsz=size, epochs=EPOCHS, batch=64, seed=SEED, patience=15, project=str(WORK / "runs"),
+                           name=name, exist_ok=True, mosaic=1.0, degrees=5, hsv_v=0.5, fliplr=0.5)
+    best = Path(res.save_dir) / "weights" / "best.pt"
+    m = YOLO(best)
+    met = m.val(data=data, imgsz=size, split="val", verbose=False)
+    ap = {CLASSES[int(c)]: round(float(met.box.ap50[i]), 4) for i, c in enumerate(met.box.ap_class_index)}
+    path = Path(m.export(format="onnx", imgsz=size, dynamic=True, simplify=True, opset=17))
+    mod = onnx.load(path)
+    mod.ir_version = min(mod.ir_version, 9)   # tương thích onnxruntime cũ hơn trên server
+    onnx.save(mod, CAND_DIR / f"{name}.onnx")
+    shutil.copy(best, CAND_DIR / f"{name}.pt")
+    out = {"name": name, "size": size, "ap50": ap}
+    done.write_text(json.dumps(out))
+    return out
+
+
+cands = {}
+for base, size in CANDIDATES:
+    try:
+        c = train_candidate(base, size)
+        cands[c["name"]] = c
+    except Exception as e:  # một mô hình hỏng (hết bộ nhớ GPU…) không được làm mất các mô hình khác
+        print("!! KHÔNG huấn luyện được", base, size, "->", repr(e))
+if not cands:
+    raise SystemExit("DỪNG: không huấn luyện được mô hình nào.")
 
 # %% [markdown]
-# ## 5. Đánh giá theo lớp, và theo độ phân giải thấp (mô phỏng máy yếu / mạng chậm)
+# ## 5. Điểm theo lớp trên ảnh đời thường (AP50)
+# Mỗi mô hình đo ở đúng cỡ ảnh của nó. Bảng này chủ yếu là ảnh COCO/Open Images, **không** thay được mục 6b.
 
 # %%
 import pandas as pd
 
-m = YOLO(best)
-rows = []
-for sz in (320, 256, 192):
-    met = m.val(data=str(EXPORT / "dataset.yaml"), imgsz=sz, split="val", verbose=False)
-    for i, c in enumerate(CLASSES):
-        rows.append({"imgsz": sz, "class": c, "AP50": round(float(met.box.ap50[i]), 4), "AP50-95": round(float(met.box.ap[i]), 4)})
-table = pd.DataFrame(rows).pivot(index="class", columns="imgsz", values="AP50")
-table.to_csv(OUT / "results_yolo.csv")
-table
+ap_table = pd.DataFrame({k: c["ap50"] for k, c in cands.items()}).reindex(CLASSES)
+ap_table.to_csv(OUT / "results_yolo.csv")
+ap_table
 
 # %% [markdown]
-# ## 6. Xuất ONNX cho server ExamGuard
-# Batch động (server gom 32–64 khung/lần), ảnh 320 px. Tên lớp được ghi trong metadata `names`.
+# ## 6. Tốc độ trên CPU, so với mô hình đầu danh sách
+# Chạy đúng cách server chạy (ONNX Runtime, theo lô). CPU ở đây khác server thật, nên chỉ **tỉ lệ** là dùng được: chậm
+# gấp 2 thì server chịu được khoảng một nửa số thí sinh.
 
 # %%
-onnx_path = Path(m.export(format="onnx", imgsz=IMGSZ, dynamic=True, simplify=True, opset=17))
-import onnx
+import time
+
 import onnxruntime as ort
 
-mod = onnx.load(onnx_path)
-mod.ir_version = min(mod.ir_version, 9)  # tương thích onnxruntime cũ hơn trên server
-onnx.save(mod, onnx_path)
-sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-print([(i.name, i.shape) for i in sess.get_inputs()], [(o.name, o.shape) for o in sess.get_outputs()])
-print(sess.get_modelmeta().custom_metadata_map.get("names"))
-final = OUT / "proctor_yolo.onnx"
-# Bản đang có là mốc so sánh ở mục 6b. Chỉ chép lần đầu, để chạy lại notebook không ghi đè mất mốc.
-if final.exists() and not (OUT / "proctor_yolo_truoc.onnx").exists():
-    shutil.copy(final, OUT / "proctor_yolo_truoc.onnx")
-final.write_bytes(onnx_path.read_bytes())
-print("Xong hai file:")
-print("  ", final, "-> chép vào ExamGuard/backend/models/proctor_yolo.onnx")
-print("  ", OUT / "proctor_yolo.pt", "-> notebook 09 cần file này để tinh chỉnh")
-if ON_KAGGLE:
-    print("\nKaggle: bấm Save Version NGAY, nếu không hai file trên mất cùng phiên.")
-    print("Muốn chạy notebook 09 trong một phiên khác thì tải hai file này lên thành một Kaggle Dataset"
-          " rồi Add Data, và chép về /kaggle/working/ ở đầu notebook 09.")
+
+def ms_per_frame(path: Path, size: int, batch: int = 16) -> float:
+    sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+    x = np.random.default_rng(0).random((batch, 3, size, size), np.float32)
+    name, t = sess.get_inputs()[0].name, []
+    for _ in range(8):
+        t0 = time.perf_counter()
+        sess.run(None, {name: x})
+        t.append(time.perf_counter() - t0)
+    return float(np.median(t[2:]) / batch * 1000)
+
+
+speed = {k: ms_per_frame(CAND_DIR / f"{k}.onnx", c["size"]) for k, c in cands.items()}
+base_ms = speed.get(cand_name(*CANDIDATES[0]), min(speed.values()))
+cost = {k: v / base_ms for k, v in speed.items()}
+print(pd.DataFrame({"ms/khung": pd.Series(speed).round(1), "so với mốc": pd.Series(cost).round(2)}).to_string())
 
 # %% [markdown]
-# ## 6b. Đo trên webcam của người mô hình chưa từng thấy
+# ## 6b. Đo trên webcam của người mô hình chưa từng thấy, rồi chọn
 # Đây là con số quyết định có thay mô hình trên server hay không; AP ở mục 5 chủ yếu đo ảnh đời thường. Tính đúng như
-# server: xác suất điện thoại lớn nhất trong khung, so với ngưỡng 0,5 của `risk.py`.
+# server: xác suất lớn nhất của lớp trong khung, so với ngưỡng 0,5 của `risk.py`.
+#
+# **Cách chọn:** trong các mô hình báo nhầm ≤ `MAX_FALSE` ở mọi lớp (hoặc không nhầm nhiều hơn bản cũ) và không chậm quá
+# `MAX_COST` lần, lấy bản bắt được nhiều nhất, tính trung bình các lớp đã soát. Không hơn bản cũ thì **giữ bản cũ**.
+# Chọn trên chính tập kiểm tra nên con số của bản thắng hơi lạc quan; muốn báo cáo thì đo lại trên người mới.
+#
+# Tai nghe nhét tai thường nằm trong vùng bị làm mờ, nên thấp ở đây là do khung gửi lên, không phải do mô hình.
 #
 # Mô hình cũ để so: `proctor_yolo_truoc.onnx` (tự chép ra khi `proctor_yolo.onnx` đã có trong thư mục kết quả; trên
 # Kaggle thì tải file cũ lên thành dataset với tên đó).
 
 # %%
-def phone_scores(predict, items: list[tuple]) -> np.ndarray:
-    out = []
-    for _, _, f in items:
-        img, _ = like_browser(cv2.imread(str(f)))
-        img = cv2.imdecode(cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 70])[1], cv2.IMREAD_COLOR)
-        out.append(predict(img)["obj_phone"])
-    return np.array(out, float)
+from eg_common import YoloOnnx, cut_at_fpr
 
-
-def webcam_table(models: dict, items: list[tuple]) -> pd.DataFrame:
-    has = np.array([h for _, h, _ in items], bool)
-    who = np.array([p for p, *_ in items])
-    rows = []
-    for name, predict in models.items():
-        s = phone_scores(predict, items)
-        for thr in (0.5, 0.35, 0.25):
-            hit = s >= thr
-            per = [hit[has & (who == p)].mean() for p in sorted(set(who[has]))]
-            rows.append({"mô hình": name, "ngưỡng": thr,
-                         "bắt được": f"{hit[has].sum()}/{has.sum()}", "báo nhầm": f"{hit[~has].sum()}/{(~has).sum()}",
-                         "người kém nhất": round(float(min(per)), 2) if per else None})
-    return pd.DataFrame(rows)
+GROUP = {PHONE: "obj_phone", BOOK: "obj_book", HEADPHONES: "obj_headphone"}
 
 
 def find_file(name: str) -> Path | None:
@@ -677,19 +790,88 @@ def find_file(name: str) -> Path | None:
     return next(iter(sorted(Path("/kaggle/input").rglob(name))), None) if ON_KAGGLE else None
 
 
-if web_test:
-    from eg_common import YoloOnnx
+def webcam_table(models: dict, items: list[tuple], classes: list[int]) -> pd.DataFrame:
+    """models: {tên: (hàm predict, cỡ ảnh)}. Mỗi dòng là một mô hình × một lớp."""
+    who = np.array([p for p, *_ in items])
+    shots = {z: [like_browser(cv2.imread(str(f)), z) for *_, f in items] for z in {z for _, z in models.values()}}
+    rows = []
+    for name, (predict, size) in models.items():
+        res = [predict(im) for im in shots[size]]
+        for c in classes:
+            has = np.array([c in h for _, h, _ in items], bool)
+            if not has.any() or has.all():
+                continue
+            s = np.array([r.get(GROUP[c], 0.0) for r in res], float)
+            cut, hit = cut_at_fpr(s[~has], MAX_FALSE), s >= 0.5
+            rows.append({"mô hình": name, "lớp": CLASSES[c], "bắt được": round(float(hit[has].mean()), 3),
+                         "báo nhầm": round(float(hit[~has].mean()), 4),
+                         "người kém nhất": round(float(min(hit[has & (who == p)].mean() for p in set(who[has]))), 2),
+                         f"bắt được khi nhầm ≤ {MAX_FALSE:.0%}": round(float((s[has] > cut).mean()), 3),
+                         "khung có/không": f"{has.sum()}/{(~has).sum()}"})
+    return pd.DataFrame(rows)
 
-    compare = {"mới": YoloOnnx(str(final)).predict}
-    old = find_file("proctor_yolo_truoc.onnx")
-    if old:
-        compare["cũ"] = YoloOnnx(str(old)).predict
-    web_tab = webcam_table(compare, web_test)
+
+def choose(tab: pd.DataFrame, cost: dict) -> str | None:
+    """Tên mô hình mới nên dùng, hoặc None nếu không bản nào hơn bản "cũ"."""
+    def stats(name):
+        t = tab[tab["mô hình"] == name].set_index("lớp")
+        return t["bắt được"], t["báo nhầm"]
+
+    old = stats("cũ") if "cũ" in set(tab["mô hình"]) else None
+    best, top = None, (old[0].mean() if old else -1.0)
+    for name, c in cost.items():
+        hit, false = stats(name)
+        limit = MAX_FALSE if old is None else old[1].reindex(false.index).clip(lower=MAX_FALSE)
+        if c <= MAX_COST and (false <= limit).all() and hit.mean() > top:
+            best, top = name, hit.mean()
+    return best
+
+
+final = OUT / "proctor_yolo.onnx"
+# Bản đang có là mốc so sánh. Chỉ chép lần đầu, để chạy lại notebook không ghi đè mất mốc.
+if final.exists() and not (OUT / "proctor_yolo_truoc.onnx").exists():
+    shutil.copy(final, OUT / "proctor_yolo_truoc.onnx")
+old_path = find_file("proctor_yolo_truoc.onnx")
+
+web_tab = pd.DataFrame()
+if web_test:
+    models = {}
+    for k, path in [*((k, CAND_DIR / f"{k}.onnx") for k in cands), *([("cũ", old_path)] if old_path else [])]:
+        y = YoloOnnx(str(path))
+        models[k] = (y.predict, y.size)
+    web_tab = webcam_table(models, web_test, sorted(web_done))
+if len(web_tab):
     web_tab.to_csv(OUT / "results_yolo_webcam.csv", index=False)
     print(web_tab.to_string(index=False))
     print("Các khung cùng một đoạn quay rất giống nhau: số NGƯỜI mới là cỡ mẫu thật, không phải số khung.")
+    winner, proven = choose(web_tab, cost), True
 else:
-    print("!! CHƯA ĐO ĐƯỢC trên webcam. Đừng kết luận mô hình mới tốt hơn chỉ từ bảng AP ở mục 5.")
+    weak = ap_table.loc[["cell phone", "book", "headphones"]].fillna(0).mean()
+    winner, proven = max((k for k in cands if cost[k] <= MAX_COST), key=lambda k: weak[k], default=None), False
+    print("!! CHƯA ĐO ĐƯỢC trên webcam. Tạm chọn theo AP mục 5 (điện thoại, sách, tai nghe); CHƯA biết có hơn bản cũ không.")
+print("Chọn:", winner or "giữ bản cũ")
+
+# %% [markdown]
+# ## 6c. Ghi file cho server
+# Chưa đo được trên webcam mà đã có bản cũ thì ghi tên `proctor_yolo.CHUA_KIEM_CHUNG.onnx`, không ghi đè bản đang dùng.
+
+# %%
+if winner is None:
+    print("Không bản mới nào đạt điều kiện ở mục 6b. Giữ nguyên proctor_yolo.onnx đang dùng; các bản mới nằm ở", CAND_DIR)
+else:
+    stem = "proctor_yolo" if proven or old_path is None else "proctor_yolo.CHUA_KIEM_CHUNG"
+    # Giữ cả .pt: ONNX không tinh chỉnh lại được, mà notebook 09 cần tinh chỉnh từ ĐÚNG trọng số này.
+    for ext in ("onnx", "pt"):
+        shutil.copy(CAND_DIR / f"{winner}.{ext}", OUT / f"{stem}.{ext}")
+    print("Đã ghi", winner, "thành:")
+    print("  ", OUT / f"{stem}.onnx", "-> chép vào ExamGuard/backend/models/proctor_yolo.onnx")
+    print("  ", OUT / f"{stem}.pt", "-> notebook 09 cần file này để tinh chỉnh")
+    if cands[winner]["size"] != 320:
+        print("   Mô hình này dùng khung", cands[winner]["size"], "px: server tự báo cho máy thí sinh; ở notebook 09 đặt WIDTH bằng số đó.")
+    print("   Thay mô hình xong thì chạy lại notebook 03, vì điểm vật thể đã đổi.")
+if ON_KAGGLE:
+    print("\nKaggle: bấm Save Version NGAY, nếu không mọi file trên mất cùng phiên.")
+    print("Muốn dùng ở phiên khác thì tải các file này lên thành một Kaggle Dataset rồi Add Input.")
 
 # %% [markdown]
 # ## 7. Kiểm tra nhanh giống server: xác suất theo nhóm trên một khung đã làm mờ
@@ -697,11 +879,8 @@ else:
 # "người thứ hai" = độ tin cậy của hộp người thứ HAI sau NMS.
 
 # %%
-val_imgs = sorted((EXPORT / "images" / "val").glob("*.jpg"))[:8]
-for p in val_imgs:
-    r = m.predict(str(p), imgsz=IMGSZ, conf=0.25, verbose=False)[0]
-    by = {}
-    for c, conf in zip(r.boxes.cls.tolist(), r.boxes.conf.tolist()):
-        by.setdefault(CLASSES[int(c)], []).append(round(conf, 2))
-    persons = sorted(by.get("person", []), reverse=True)
-    print(p.name, {k: max(v) for k, v in by.items() if k != "person"}, "| người thứ hai:", persons[1] if len(persons) > 1 else 0)
+show = winner or next(iter(cands))
+y = YoloOnnx(str(CAND_DIR / f"{show}.onnx"))
+print(show, "| lớp:", y.names, "| ảnh", y.size)
+for p in sorted((data_dir(cands[show]["size"]) / "images" / "val").glob("*.jpg"))[:8]:
+    print(p.name, {k: round(v, 2) for k, v in y.predict(cv2.imread(str(p))).items()})

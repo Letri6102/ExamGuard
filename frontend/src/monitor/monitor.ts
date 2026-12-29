@@ -1,7 +1,7 @@
 /**
  * Điều phối giám sát trên máy thí sinh (chỉ việc nhẹ; phần nặng ở server):
  *   BlazeFace 1 fps · VAD · nhịp gõ · sự kiện trình duyệt  -> vector 54 chiều mỗi 2 giây
- *   khung 320px đã làm mờ mặt khoảng 2 giây một lần (SAMPLE_FRAME_SECONDS ở server) + đoạn ±10 giây quanh sự kiện
+ *   khung 320px (480px nếu mô hình cần) đã làm mờ mặt khoảng 2 giây một lần (SAMPLE_FRAME_SECONDS ở server) + đoạn ±10 giây quanh sự kiện
  *   (kèm hộp khuôn mặt để vẽ lên khung) + video ±10 giây KHÔNG mờ mặt cho vi phạm camera thấy được
  *   ảnh crop mặt mỗi 1–3 phút (ngẫu nhiên) + khi mặt xuất hiện lại -> FaceReg xác thực lại
  *   watchdog: giao diện làm bài chậm -> giảm tần suất (vẫn một luồng duy nhất)
@@ -47,6 +47,7 @@ type Opts = {
   questionArea: () => HTMLElement | null;
   reverify: { min: number; max: number };
   lowTier: boolean;
+  frameWidth?: number;       // bề ngang khung gửi cho YOLO, theo mô hình server đang chạy
   sampleSeconds?: number;    // nhịp gửi khung mẫu, do server quyết
   videoEvidence?: boolean;   // kỳ thi có ghi video đoạn vi phạm không (server quyết, xem /api/exam/state)
   features?: AiFeatures;
@@ -224,7 +225,7 @@ export class ExamMonitor {
   private async sendFrame(hi: boolean, why: string, cid = "") {
     const t = performance.now();
     const faces = this.lastFaces;
-    const blob = await blurredFrame(this.o.video, faces);
+    const blob = await blurredFrame(this.o.video, faces, this.o.frameWidth);
     this.busyMs += performance.now() - t;
     if (!blob) return;
     const b64 = await blobToB64(blob);
@@ -274,7 +275,7 @@ export class ExamMonitor {
       if (!this.stopped) {
         try {
           const faces = this.lastFaces;
-          const blob = await blurredFrame(this.o.video, faces);
+          const blob = await blurredFrame(this.o.video, faces, this.o.frameWidth);
           if (blob) {
             const now = this.elapsed();
             this.preroll.push({ t: now, b64: await blobToB64(blob), faces: boxesOf(faces) });

@@ -76,6 +76,7 @@ def state(request: Request, att: Attempt = Depends(current_attempt), db: Session
         "ai_features": feats,
         "warnings": {"enabled": request.app.state.settings.candidate_warnings and feats["warnings"],
                      "cooldown": request.app.state.settings.warning_cooldown_seconds},
+        "frame_width": getattr(request.app.state.pipeline.detector, "frame_width", 320),
         "sample_seconds": request.app.state.settings.sample_frame_seconds,
         "video_evidence": request.app.state.settings.evidence_video == "flagged",
         "schema_version": request.app.state.settings.schema["version"],
