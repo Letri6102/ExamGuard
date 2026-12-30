@@ -35,6 +35,9 @@
 # mục 6b chọn bản tốt nhất và chỉ ghi đè `proctor_yolo.onnx` khi nó hơn bản cũ. Mỗi mô hình huấn luyện xong được lưu
 # ngay vào `yolo_candidates/`, nên mất phiên thì chạy lại là làm tiếp, không huấn luyện lại từ đầu.
 #
+# **Tiến độ và tự tải về máy:** mục 4 có bảng tiến độ; mỗi mô hình xong thì trình duyệt tự tải trọng số về máy (mục 3b,
+# tắt bằng `AUTO_DOWNLOAD = False`).
+#
 # Thời gian: bản một mô hình cũ mất 45–70 phút huấn luyện trên T4; nay nhiều ảnh hơn và 4 mô hình, nên có thể phải chạy
 # nhiều phiên. Muốn nhanh thì bớt `CANDIDATES`, hoặc giảm `MAX_PER_CLASS` / `EPOCHS` để chạy thử.
 
@@ -92,6 +95,9 @@ MAX_FALSE = 0.01           # tỉ lệ khung báo nhầm tối đa mỗi lớp t
 # Phải khớp trình duyệt đang chạy: từ 12/2026 máy thí sinh gửi khung rõ mặt (face.ts::cameraFrame) -> False.
 # True chỉ để tái lập mô hình cũ.
 PIXELATE_FACES = False
+
+# Huấn luyện xong mô hình nào thì trình duyệt tự tải trọng số của nó về máy (mục 3b). Chỉ có tác dụng khi đang mở tab.
+AUTO_DOWNLOAD = True
 
 USE_FPI = True
 FPI_MAX_POS, FPI_MAX_NEG = 3000, 800      # ảnh có / không có điện thoại lấy từ FPI-Det (train)
@@ -652,6 +658,142 @@ def build_sets() -> dict:
 print(build_sets())
 
 # %% [markdown]
+# ## 3b. Bảng tiến độ và tự tải file về máy
+# - **Tiến độ:** một bảng duy nhất ở đầu ô của mục 4, tự cập nhật: mô hình nào đang chạy, epoch, %, mAP50, thời gian còn lại.
+#   Mỗi epoch cũng ghi một dòng vào `tien_do.txt`, để chạy bằng Save & Run All vẫn xem được trong log.
+# - **Tự tải:** gói `.zip` nằm ở `tai_ve/`. Trình duyệt hỏi "cho phép tải nhiều file" thì chọn **Cho phép**. Không thấy tự
+#   tải thì bấm vào liên kết hiện dưới ô, hoặc tải `tai_ve/` ở panel Output.
+# - **Save & Run All** chạy trên máy Kaggle, không có trình duyệt nào mở nên không tự tải được: vào tab Output của phiên bản đó.
+
+# %%
+import html as html_lib
+import time
+import zipfile
+
+from IPython.display import HTML, display
+
+INTERACTIVE = not ON_KAGGLE or os.environ.get("KAGGLE_KERNEL_RUN_TYPE", "Interactive") == "Interactive"
+
+
+def download_to_pc(files: list, zip_name: str) -> Path | None:
+    """Gói các file (đường dẫn tương đối với OUT) thành một .zip rồi bảo trình duyệt tải về. Hỏng thì chỉ báo, không dừng."""
+    try:
+        files = [Path(p) for p in files if Path(p).exists()]
+        if not AUTO_DOWNLOAD or not files:
+            return None
+        z = OUT / "tai_ve" / zip_name
+        z.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as zf:   # trọng số gần như không nén được
+            for p in files:
+                zf.write(p, p.relative_to(OUT).as_posix())
+        print(f"Đã gói {z} ({z.stat().st_size / 1e6:.0f} MB)")
+        if not INTERACTIVE:
+            return z
+        if not ON_KAGGLE:
+            try:
+                from google.colab import files as colab_files
+            except ImportError:
+                return z
+            colab_files.download(str(z))
+            return z
+        # Liên kết phải tương đối với thư mục notebook thì Kaggle mới mở được. Chờ 2 giây để trang kịp gắn địa chỉ thật.
+        # localStorage + hạn 12 giờ: mở lại notebook đã lưu không tải lại lần nữa.
+        now, href = int(time.time() * 1000), html_lib.escape(os.path.relpath(z, Path.cwd()).replace(os.sep, "/"))
+        display(HTML(f'''<a id="eg{now}" href="{href}" download="{html_lib.escape(zip_name)}">Tải {html_lib.escape(zip_name)}</a>
+<script>setTimeout(function () {{
+  var a = document.getElementById("eg{now}");
+  if (!a || Date.now() - {now} > 12 * 3600e3) return;
+  try {{ if (localStorage.getItem("eg{now}")) return; localStorage.setItem("eg{now}", "1"); }} catch (e) {{}}
+  a.click();
+}}, 2000);</script>'''))
+        return z
+    except Exception as e:  # tải về chỉ là tiện ích, không được làm hỏng nhiều giờ huấn luyện
+        print("Không tự tải được", zip_name, "->", repr(e), "- lấy file ở panel Output.")
+        return None
+
+
+def hms(sec: float) -> str:
+    sec = int(max(0, sec))
+    return f"{sec // 3600}g{sec % 3600 // 60:02d}p" if sec >= 3600 else f"{sec // 60}p{sec % 60:02d}s"
+
+
+class TrainProgress:
+    """Bảng tiến độ của cả danh sách mô hình, cập nhật tại chỗ qua callback của Ultralytics."""
+
+    def __init__(self, names: list[str]):
+        self.rows = {n: {"state": "chờ", "frac": 0.0, "note": ""} for n in names}
+        self.log = OUT / "tien_do.txt"
+        self.handle = display(HTML(self.render()), display_id=True)
+        self.last = 0.0
+
+    def render(self) -> str:
+        done = sum(r["frac"] for r in self.rows.values()) / max(len(self.rows), 1)
+        cell = "padding:4px 10px;text-align:left"
+        out = [f"<b>Tiến độ chung: {done:.0%}</b> ({sum(r['state'] == 'xong' for r in self.rows.values())}/{len(self.rows)} mô hình xong)",
+               "<table>"]
+        for n, r in self.rows.items():
+            bar = (f'<div style="width:220px;height:12px;background:#8884;border-radius:6px"><div style="width:{r["frac"]:.1%};'
+                   'height:12px;background:#2e7d32;border-radius:6px"></div></div>')
+            out.append(f'<tr><td style="{cell}">{html_lib.escape(n)}</td><td style="{cell}">{html_lib.escape(r["state"])}</td>'
+                       f'<td style="{cell}">{bar}</td><td style="{cell}">{r["frac"]:.0%}</td>'
+                       f'<td style="{cell}">{html_lib.escape(r["note"])}</td></tr>')
+        return "".join(out) + "</table>"
+
+    def set(self, name: str, force: bool = True, **kw) -> None:
+        self.rows[name].update(kw)
+        if self.handle and (force or time.time() - self.last > 2):   # không vẽ lại ở mọi lô, làm chậm trình duyệt
+            self.last = time.time()
+            self.handle.update(HTML(self.render()))
+
+    def say(self, line: str) -> None:
+        print(line, flush=True)
+        with open(self.log, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + line + "\n")
+
+    def attach(self, model, name: str) -> None:
+        st = {"t0": time.time(), "batch": 0, "epoch": -1, "best": 0.0}
+
+        def on_batch(tr):
+            if tr.epoch != st["epoch"]:
+                st.update(epoch=tr.epoch, batch=0)
+            st["batch"] += 1
+            part = min(st["batch"] / max(len(tr.train_loader), 1), 1.0)
+            frac = (tr.epoch + part) / tr.epochs
+            used = time.time() - st["t0"]
+            self.set(name, force=False, state="đang huấn luyện", frac=min(frac, 0.99),
+                     note=f"epoch {tr.epoch + 1}/{tr.epochs} · đã {hms(used)} · còn tối đa ~{hms(used / frac - used)}"
+                          f" · mAP50 tốt nhất {st['best']:.3f}")
+
+        def on_epoch(tr):
+            if tr.epoch == st.get("said"):   # Ultralytics gọi thêm một lần sau khi huấn luyện xong
+                return
+            st["said"] = tr.epoch
+            m = float((tr.metrics or {}).get("metrics/mAP50(B)", 0.0))
+            st["best"] = max(st["best"], m)
+            used = time.time() - st["t0"]
+            left = used / (tr.epoch + 1) * (tr.epochs - tr.epoch - 1)
+            self.say(f"[{name}] epoch {tr.epoch + 1}/{tr.epochs} | mAP50 {m:.3f} (tốt nhất {st['best']:.3f})"
+                     f" | đã {hms(used)} | còn tối đa ~{hms(left)}")
+
+        model.add_callback("on_train_batch_end", self.safe(on_batch))
+        model.add_callback("on_fit_epoch_end", self.safe(on_epoch))
+
+    @staticmethod
+    def safe(fn):
+        """Lỗi ở phần hiển thị không được làm dừng huấn luyện."""
+        warned = []
+
+        def run(tr):
+            try:
+                fn(tr)
+            except Exception as e:
+                if not warned:
+                    warned.append(1)
+                    print("Không cập nhật được tiến độ:", repr(e))
+        return run
+
+
+# %% [markdown]
 # ## 4. Huấn luyện từng mô hình trong `CANDIDATES`
 # Mỗi mô hình xong là lưu `.pt` + `.onnx` + điểm theo lớp vào `yolo_candidates/<mã dữ liệu>/`. Chạy lại với cùng dữ liệu
 # thì bỏ qua mô hình đã xong. Mã dữ liệu đổi khi ảnh hoặc nhãn huấn luyện đổi, nên không bao giờ lẫn kết quả hai bộ.
@@ -661,8 +803,12 @@ print(build_sets())
 
 # %%
 import hashlib
+import logging
 
 import onnx
+from ultralytics.utils import LOGGER
+
+LOGGER.setLevel(logging.WARNING)   # bỏ log từng lô của Ultralytics để bảng tiến độ không bị đẩy trôi; lỗi vẫn hiện
 
 
 def data_signature() -> str:
@@ -698,10 +844,16 @@ def train_candidate(base: str, size: int) -> dict:
                 shutil.copy(prev / f"{name}.{ext}", CAND_DIR / f"{name}.{ext}")
     if done.exists():
         print("Đã có", name, "- bỏ qua huấn luyện")
+        progress.set(name, state="xong", frac=1.0, note="có sẵn từ lần chạy trước")
         return json.loads(done.read_text())
     data = str(data_dir(size) / "dataset.yaml")
-    res = YOLO(base).train(data=data, imgsz=size, epochs=EPOCHS, batch=64, seed=SEED, patience=15, project=str(WORK / "runs"),
-                           name=name, exist_ok=True, mosaic=1.0, degrees=5, hsv_v=0.5, fliplr=0.5)
+    model = YOLO(base)
+    progress.set(name, state="đang chuẩn bị")
+    progress.attach(model, name)
+    t0 = time.time()
+    res = model.train(data=data, imgsz=size, epochs=EPOCHS, batch=64, seed=SEED, patience=15, project=str(WORK / "runs"),
+                      name=name, exist_ok=True, mosaic=1.0, degrees=5, hsv_v=0.5, fliplr=0.5)
+    progress.set(name, state="đang đo và xuất ONNX", frac=0.99, note=f"huấn luyện hết {hms(time.time() - t0)}")
     best = Path(res.save_dir) / "weights" / "best.pt"
     m = YOLO(best)
     met = m.val(data=data, imgsz=size, split="val", verbose=False)
@@ -713,15 +865,22 @@ def train_candidate(base: str, size: int) -> dict:
     shutil.copy(best, CAND_DIR / f"{name}.pt")
     out = {"name": name, "size": size, "ap50": ap}
     done.write_text(json.dumps(out))
+    progress.set(name, state="xong", frac=1.0,
+                 note=f"hết {hms(time.time() - t0)} · AP50 điện thoại {ap.get('cell phone', 0):.3f}")
+    progress.say(f"[{name}] XONG | AP50 " + ", ".join(f"{k} {v:.3f}" for k, v in ap.items()))
+    # giữ đúng cấu trúc yolo_candidates/<mã>/ để đưa gói này lên làm dataset là chạy tiếp được
+    download_to_pc([CAND_DIR / f"{name}.{e}" for e in ("pt", "onnx", "json")], f"{name}_{DATA_SIG}.zip")
     return out
 
 
 cands = {}
+progress = TrainProgress([cand_name(b, z) for b, z in CANDIDATES])
 for base, size in CANDIDATES:
     try:
         c = train_candidate(base, size)
         cands[c["name"]] = c
     except Exception as e:  # một mô hình hỏng (hết bộ nhớ GPU…) không được làm mất các mô hình khác
+        progress.set(cand_name(base, size), state="LỖI", note=repr(e)[:120])
         print("!! KHÔNG huấn luyện được", base, size, "->", repr(e))
 if not cands:
     raise SystemExit("DỪNG: không huấn luyện được mô hình nào.")
@@ -869,6 +1028,8 @@ else:
     if cands[winner]["size"] != 320:
         print("   Mô hình này dùng khung", cands[winner]["size"], "px: server tự báo cho máy thí sinh; ở notebook 09 đặt WIDTH bằng số đó.")
     print("   Thay mô hình xong thì chạy lại notebook 03, vì điểm vật thể đã đổi.")
+    download_to_pc([OUT / f"{stem}.onnx", OUT / f"{stem}.pt", OUT / "results_yolo.csv", OUT / "results_yolo_webcam.csv"],
+                   "proctor_yolo_ket_qua.zip")
 if ON_KAGGLE:
     print("\nKaggle: bấm Save Version NGAY, nếu không mọi file trên mất cùng phiên.")
     print("Muốn dùng ở phiên khác thì tải các file này lên thành một Kaggle Dataset rồi Add Input.")
