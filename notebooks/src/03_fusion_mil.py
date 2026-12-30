@@ -24,6 +24,11 @@
 # **Kết quả:** mỗi lần chạy ghi vào một thư mục mới `fusion_v2/<thời điểm>/`, không ghi đè lần chạy trước.
 # Cuối notebook có ô **"TÓM TẮT"** để sao chép gửi đi.
 #
+# **Tiến độ và tự tải về máy:** ba bước lâu (trích đặc trưng OEP, đánh giá chéo, mô hình cuối) đều có bảng tiến độ kèm
+# thời gian còn lại; mỗi bước cũng ghi vào `tien_do.txt`. Trình duyệt tự tải `oep_dac_trung.zip` ngay sau khi trích xong và
+# `notebook03_ket_qua.zip` ở ô cuối — phải đang mở tab, hỏi thì chọn **Cho phép**. **Save & Run All** không có trình duyệt nên
+# không tự tải được: lấy ở tab Output của phiên bản đó. Tắt bằng `AUTO_DOWNLOAD = False`.
+#
 # **Chạy được trên cả Kaggle và Colab.**
 #
 # | | Kaggle | Colab |
@@ -77,13 +82,14 @@ if _common is None:
 if str(_common) not in sys.path:
     sys.path.insert(0, str(_common))
 
-from eg_common import (confirm_objects, merge_faces, DIM, EPISODES, FEATURES, FLAG_SCORE, MOD_OF, MOD_SLICES, MODALITIES, SCALES, SCHEMA, WINDOW_S,
+from eg_common import (ProgressTable, download_to_pc, hms, confirm_objects, merge_faces, DIM, EPISODES, FEATURES, FLAG_SCORE, MOD_OF, MOD_SLICES, MODALITIES, SCALES, SCHEMA, WINDOW_S,
                        YoloOnnx, audio_window, bootstrap_ap_diff, browser_frame, build_fusion_model, check_onnx_parity,
                        cut_at_fpr, export_fusion_onnx, face_window, flag_threshold_at_fpr, head_pose, hybrid_score,
                        make_synthetic_sessions, model_input, rule_score_matrix, set_onnx_metadata, summarize,
                        with_benign_background)
 
 ON_KAGGLE = Path("/kaggle/working").is_dir() or Path("/kaggle/input").is_dir()
+AUTO_DOWNLOAD = True      # xong bước nào thì trình duyệt tự tải kết quả bước đó về máy
 
 if ON_KAGGLE:
     OUT = Path("/kaggle/working")
@@ -127,6 +133,7 @@ def find_input(fname: str):
     return None
 
 
+PROGRESS_LOG = RUN_DIR / "tien_do.txt"
 print("Thư mục kết quả:", RUN_DIR)
 DEV = "cuda" if torch.cuda.is_available() else "cpu"
 SEED = 0
@@ -392,7 +399,7 @@ def vad_frames(video: Path) -> tuple[np.ndarray, np.ndarray]:
     return flags, rms
 
 
-def extract_oep(subject: Path, yolo) -> dict | None:
+def extract_oep(subject: Path, yolo, on_step=lambda frac, note: None) -> dict | None:
     vids = sorted(subject.glob("*1.avi")) or sorted(subject.glob("*.avi"))  # *1.avi = webcam
     if not vids:
         return None
@@ -407,6 +414,7 @@ def extract_oep(subject: Path, yolo) -> dict | None:
     frames = []  # (giây, kết quả YOLO)
     next_frame = pick.randint(1, 2)
     for sec in range(int(dur)):
+        on_step(0.95 * sec / max(int(dur), 1), f"khung hình {hms(sec)}/{hms(dur)}")
         cap.set(cv2.CAP_PROP_POS_MSEC, sec * 1000)
         ok, frame = cap.read()
         if not ok:
@@ -433,6 +441,7 @@ def extract_oep(subject: Path, yolo) -> dict | None:
             next_frame = sec + 2
     cap.release()
     det.close()
+    on_step(0.95, "âm thanh")
     flags, rms = vad_frames(video)
     gt = GT[subject.name]
     X, y, kind = [], [], []
@@ -474,15 +483,21 @@ if USE_OEP:
                              "source": "oep"} for k, i in enumerate(z["ids"])]
         print("Dùng đặc trưng đã trích:", cache.name)
     else:
-        from tqdm.auto import tqdm
         yolo = YoloOnnx(YOLO_ONNX) if HAS_YOLO else None
-        for s in tqdm(subjects):
-            r = extract_oep(s, yolo)
+        progress = ProgressTable([s.name for s in subjects], PROGRESS_LOG, "người", eta=True)
+        for s in subjects:
+            t0 = time.time()
+            r = extract_oep(s, yolo, lambda frac, note: progress.set(s.name, force=False, state="đang trích", frac=frac, note=note))
             if r:
                 oep_sessions.append(r)
+            note = f"{len(r['y'])} cửa sổ · hết {hms(time.time() - t0)}" if r else "không có video, bỏ qua"
+            progress.set(s.name, state="xong", frac=1.0, note=note)
+            progress.say(f"[OEP {s.name}] {note}")
         cache = OUT / cache_name    # /kaggle/input read-only: luôn ghi vào thư mục kết quả
         np.savez_compressed(cache, ids=np.array([s["id"] for s in oep_sessions]),
                             **{f"{f}{k}": s[f] for k, s in enumerate(oep_sessions) for f in ("X", "y", "kind")})
+        # tải ngay: đây là phần lâu nhất, và lần sau đưa file .npz lên làm dataset là khỏi trích lại
+        download_to_pc([cache], "oep_dac_trung.zip", OUT, AUTO_DOWNLOAD)
     print(len(oep_sessions), "phiên OEP; tỉ lệ cửa sổ gian lận:",
           round(float(np.mean(np.concatenate([s["y"] for s in oep_sessions]))), 3))
     if HAS_YOLO:
@@ -586,7 +601,10 @@ def modality_dropout(x, p=0.3):
     return x
 
 
-def pretrain(model, X, epochs=3, lr=2e-3):
+PRE_EPOCHS, FT_EPOCHS = 3, 10
+
+
+def pretrain(model, X, epochs=PRE_EPOCHS, lr=2e-3, on_epoch=lambda n, note: None):
     opt = torch.optim.AdamW(model.parameters(), lr)
     for ep in range(epochs):
         tot = 0
@@ -606,10 +624,10 @@ def pretrain(model, X, epochs=3, lr=2e-3):
             loss.backward()
             opt.step()
             tot += loss.item()
-        print(f"  tiền huấn luyện {ep + 1}/{epochs}: {tot:.3f}")
+        on_epoch(ep + 1, f"tiền huấn luyện {ep + 1}/{epochs} · mất mát {tot:.2f}")
 
 
-def finetune(model, X, Y, epochs=10, lr=2e-3, p_drop=0.3, bag_w=1.0):
+def finetune(model, X, Y, epochs=FT_EPOCHS, lr=2e-3, p_drop=0.3, bag_w=1.0, on_epoch=lambda n, note: None):
     opt = torch.optim.AdamW(model.parameters(), lr, weight_decay=1e-4)
     pos = (Y == 1).float().sum()
     neg = (Y == 0).float().sum()
@@ -632,7 +650,7 @@ def finetune(model, X, Y, epochs=10, lr=2e-3, p_drop=0.3, bag_w=1.0):
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             tot += float(loss)
-        print(f"  tinh chỉnh {ep + 1}/{epochs}: {tot:.3f}")
+        on_epoch(ep + 1, f"tinh chỉnh {ep + 1}/{epochs} · mất mát {tot:.2f}")
     return model.eval()
 
 
@@ -713,7 +731,7 @@ def restrict(sess_list, only_modality):
 
 
 def train_model(oep_train, platform_train, seed: int, use_synth=True, pretrain_on=True, p_drop=0.3, only_modality=None,
-                no_gate=False):
+                no_gate=False, progress=None, row=None):
     torch.manual_seed(seed)
     model = build_fusion_model().to(DEV)
     if no_gate:
@@ -722,9 +740,18 @@ def train_model(oep_train, platform_train, seed: int, use_synth=True, pretrain_o
         model.gate.requires_grad_(False)
     train_s = augment_oep(oep_train, seed) + (syn_sessions if use_synth else []) + platform_train
     Xc, Yc = chunks(restrict(train_s, only_modality))
+    n_pre, t0, last = PRE_EPOCHS if pretrain_on else 0, time.time(), [""]
+
+    def on_epoch(done, note):
+        last[0] = note
+        if progress:
+            progress.set(row, state="đang huấn luyện", frac=0.98 * done / (n_pre + FT_EPOCHS), note=note)
+
     if pretrain_on:
-        pretrain(model, Xc)
-    finetune(model, Xc, Yc, p_drop=p_drop)
+        pretrain(model, Xc, on_epoch=on_epoch)
+    finetune(model, Xc, Yc, p_drop=p_drop, on_epoch=lambda n, note: on_epoch(n_pre + n, note))
+    if progress:
+        progress.say(f"[{row}] huấn luyện xong, hết {hms(time.time() - t0)} | {last[0]}")
     return model
 
 
@@ -741,12 +768,14 @@ oof = {c: {v: [None] * len(oep_sessions) for v in VARIANTS} for c in configs}
 platform_oof = [None] * len(platform_sessions)
 fold_clean_calib, fold_clean_check = [], []
 if can_evaluate:
+    progress = ProgressTable([f"Fold {f + 1}/{n_folds} · {c}" for f in range(n_folds) for c in configs], PROGRESS_LOG,
+                             "lần huấn luyện", eta=True)
     for fold in range(n_folds):
         tr_oep = [s for s, f in zip(oep_sessions, oep_fold) if f != fold]
         tr_platform = [s for s, f in zip(platform_sessions, platform_fold) if f != fold]
         for name, cfg in configs.items():
-            print(f"Fold {fold + 1}/{n_folds} · {name}")
-            model = train_model(tr_oep, tr_platform, SEED + fold, **cfg)
+            row = f"Fold {fold + 1}/{n_folds} · {name}"
+            model = train_model(tr_oep, tr_platform, SEED + fold, **cfg, progress=progress, row=row)
             only = cfg.get("only_modality")
             for v in VARIANTS:
                 for i in np.where(oep_fold == fold)[0]:
@@ -756,6 +785,7 @@ if can_evaluate:
                 fold_clean_check.append(predict_many(model, CLEAN_CHECK))
                 for i in np.where(platform_fold == fold)[0]:
                     platform_oof[i] = predict_session(model, platform_sessions[i]["X"])
+            progress.set(row, state="xong", frac=1.0)
 else:
     print("Không đủ dữ liệu OEP: không đánh giá được, mô hình sẽ KHÔNG được phép triển khai.")
 
@@ -834,8 +864,9 @@ def flagged_share(sess_list, preds, cut) -> tuple[float, float]:
     return float(np.mean(r)), float(np.mean(h))
 
 
-print("Huấn luyện mô hình cuối")
-final = train_model(oep_sessions, platform_sessions, SEED)
+progress = ProgressTable(["Mô hình cuối"], PROGRESS_LOG, "mô hình", eta=True)
+final = train_model(oep_sessions, platform_sessions, SEED, progress=progress, row="Mô hình cuối")
+progress.set("Mô hình cuối", state="xong", frac=1.0)
 final_calib = predict_many(final, CLEAN_CALIB)
 final_check = predict_many(final, CLEAN_CHECK)
 
@@ -927,10 +958,11 @@ summary = {"deploy_ok": DEPLOY_OK, "checks": checks, "oep": report.to_dict(orien
            "n": {"oep": len(oep_sessions), "synthetic_train": len(syn_sessions), "platform": len(platform_sessions),
                  "keystroke_real": KS_BONA is not None, "yolo": HAS_YOLO},
            "synthetic_kinds": EPISODES}
-with open(RUN_DIR / "fusion_report.json", "w") as f:
+with open(RUN_DIR / "fusion_report.json", "w", encoding="utf-8") as f:
     json.dump(summary, f, ensure_ascii=False, indent=1, default=str)
 print("===== TÓM TẮT NOTEBOOK 03 v2 =====")
 print(report.to_string(index=False))
 for key in ("by_type", "operating_at_60", "clean_flags", "checks", "gt", "n", "deploy_ok", "model_cut"):
     print(key, "=", json.dumps(summary[key], ensure_ascii=False, default=str))
 print("Thư mục kết quả:", RUN_DIR)
+download_to_pc(sorted(p for p in RUN_DIR.iterdir() if p.is_file()), "notebook03_ket_qua.zip", OUT, AUTO_DOWNLOAD)

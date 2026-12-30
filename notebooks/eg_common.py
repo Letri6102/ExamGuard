@@ -1134,3 +1134,118 @@ def keystroke_window_rows(samples: list[dict], warmup_s: float = 60, epsilon: fl
                 continue
             rows.append({"sample": sid, "t": t, "lang": s["lang"], "user": s["user"], "label": s["label"], **w})
     return rows
+
+
+# ----------------------------------------------------------------------------- tiến độ và tải file về máy (notebook 02, 03)
+def hms(sec: float) -> str:
+    sec = int(max(0, sec))
+    return f"{sec // 3600}g{sec % 3600 // 60:02d}p" if sec >= 3600 else f"{sec // 60}p{sec % 60:02d}s"
+
+
+def download_to_pc(files: list, zip_name: str, root: Path, enabled: bool = True) -> Path | None:
+    """Gói các file (đường dẫn tương đối với `root`) thành `root/tai_ve/<zip_name>` rồi bảo trình duyệt tải về.
+
+    Kaggle không có API tải về máy: ô hiện một liên kết và tự bấm liên kết đó, nên chỉ có tác dụng khi đang mở tab.
+    Hỏng thì chỉ báo, không dừng: nhiều giờ huấn luyện không được mất vì một tiện ích.
+    """
+    import html
+    import os
+    import time
+    import zipfile
+
+    try:
+        root = Path(root)
+        files = [Path(p) for p in files if Path(p).exists()]
+        if not enabled or not files:
+            return None
+        z = root / "tai_ve" / zip_name
+        z.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as zf:   # trọng số và .npz gần như không nén thêm được
+            for p in files:
+                zf.write(p, p.relative_to(root).as_posix())
+        print(f"Đã gói {z} ({z.stat().st_size / 1e6:.1f} MB)")
+        if not Path("/kaggle/working").is_dir():
+            try:
+                from google.colab import files as colab_files
+            except ImportError:
+                return z
+            colab_files.download(str(z))
+            return z
+        if os.environ.get("KAGGLE_KERNEL_RUN_TYPE", "Interactive") != "Interactive":   # Save & Run All: không có trình duyệt
+            return z
+        from IPython.display import HTML, display
+
+        # Liên kết phải tương đối với thư mục notebook thì Kaggle mới mở được. Chờ 2 giây để trang kịp gắn địa chỉ thật.
+        # localStorage + hạn 12 giờ: mở lại notebook đã lưu không tải lại lần nữa.
+        now, name = int(time.time() * 1000), html.escape(zip_name)
+        href = html.escape(os.path.relpath(z, Path.cwd()).replace(os.sep, "/"))
+        display(HTML(f'''<a id="eg{now}" href="{href}" download="{name}">Tải {name}</a>
+<script>setTimeout(function () {{
+  var a = document.getElementById("eg{now}");
+  if (!a || Date.now() - {now} > 12 * 3600e3) return;
+  try {{ if (localStorage.getItem("eg{now}")) return; localStorage.setItem("eg{now}", "1"); }} catch (e) {{}}
+  a.click();
+}}, 2000);</script>'''))
+        return z
+    except Exception as e:  # noqa: BLE001
+        print("Không tự tải được", zip_name, "->", repr(e), "- lấy file ở panel Output.")
+        return None
+
+
+class ProgressTable:
+    """Bảng tiến độ cập nhật tại chỗ; lỗi hiển thị không bao giờ làm dừng việc đang chạy."""
+
+    def __init__(self, names: list[str], log: Path, unit: str = "phần", eta: bool = False):
+        import time
+
+        self.rows = {n: {"state": "chờ", "frac": 0.0, "note": ""} for n in names}
+        self.log, self.unit, self.eta, self.t0, self.last = Path(log), unit, eta, time.time(), 0.0
+        self.handle = None
+        try:
+            from IPython.display import HTML, display
+
+            self.handle = display(HTML(self.render()), display_id=True)
+        except Exception as e:  # noqa: BLE001
+            print("Không hiện được bảng tiến độ:", repr(e))
+
+    def render(self) -> str:
+        import html
+        import time
+
+        done = sum(r["frac"] for r in self.rows.values()) / max(len(self.rows), 1)
+        used = time.time() - self.t0
+        cell = "padding:4px 10px;text-align:left"
+        out = [f"<b>Tiến độ chung: {done:.0%}</b> ({sum(r['state'] == 'xong' for r in self.rows.values())}/{len(self.rows)} "
+               f"{html.escape(self.unit)} xong)"]
+        if self.eta and 0 < done < 1:
+            out.append(f" · đã {hms(used)} · còn ~{hms(used / done - used)}")
+        out.append("<table>")
+        for n, r in self.rows.items():
+            bar = (f'<div style="width:220px;height:12px;background:#8884;border-radius:6px"><div style="width:{r["frac"]:.1%};'
+                   'height:12px;background:#2e7d32;border-radius:6px"></div></div>')
+            out.append(f'<tr><td style="{cell}">{html.escape(n)}</td><td style="{cell}">{html.escape(r["state"])}</td>'
+                       f'<td style="{cell}">{bar}</td><td style="{cell}">{r["frac"]:.0%}</td>'
+                       f'<td style="{cell}">{html.escape(r["note"])}</td></tr>')
+        return "".join(out) + "</table>"
+
+    def set(self, name: str, force: bool = True, **kw) -> None:
+        import time
+
+        self.rows[name].update(kw)
+        if self.handle and (force or time.time() - self.last > 2):   # không vẽ lại ở mọi bước, làm chậm trình duyệt
+            self.last = time.time()
+            try:
+                from IPython.display import HTML
+
+                self.handle.update(HTML(self.render()))
+            except Exception as e:  # noqa: BLE001
+                self.handle = None
+                print("Bảng tiến độ ngừng cập nhật:", repr(e))
+
+    def say(self, line: str) -> None:
+        """Một dòng vào log của ô và vào file, để chạy bằng Save & Run All vẫn theo dõi được."""
+        import time
+
+        print(line, flush=True)
+        with open(self.log, "a", encoding="utf-8") as f:
+            f.write(time.strftime("%H:%M:%S ") + line + "\n")

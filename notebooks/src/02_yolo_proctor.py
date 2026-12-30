@@ -666,89 +666,13 @@ print(build_sets())
 # - **Save & Run All** chạy trên máy Kaggle, không có trình duyệt nào mở nên không tự tải được: vào tab Output của phiên bản đó.
 
 # %%
-import html as html_lib
 import time
-import zipfile
 
-from IPython.display import HTML, display
-
-INTERACTIVE = not ON_KAGGLE or os.environ.get("KAGGLE_KERNEL_RUN_TYPE", "Interactive") == "Interactive"
+from eg_common import ProgressTable, download_to_pc, hms
 
 
-def download_to_pc(files: list, zip_name: str) -> Path | None:
-    """Gói các file (đường dẫn tương đối với OUT) thành một .zip rồi bảo trình duyệt tải về. Hỏng thì chỉ báo, không dừng."""
-    try:
-        files = [Path(p) for p in files if Path(p).exists()]
-        if not AUTO_DOWNLOAD or not files:
-            return None
-        z = OUT / "tai_ve" / zip_name
-        z.parent.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(z, "w", zipfile.ZIP_STORED) as zf:   # trọng số gần như không nén được
-            for p in files:
-                zf.write(p, p.relative_to(OUT).as_posix())
-        print(f"Đã gói {z} ({z.stat().st_size / 1e6:.0f} MB)")
-        if not INTERACTIVE:
-            return z
-        if not ON_KAGGLE:
-            try:
-                from google.colab import files as colab_files
-            except ImportError:
-                return z
-            colab_files.download(str(z))
-            return z
-        # Liên kết phải tương đối với thư mục notebook thì Kaggle mới mở được. Chờ 2 giây để trang kịp gắn địa chỉ thật.
-        # localStorage + hạn 12 giờ: mở lại notebook đã lưu không tải lại lần nữa.
-        now, href = int(time.time() * 1000), html_lib.escape(os.path.relpath(z, Path.cwd()).replace(os.sep, "/"))
-        display(HTML(f'''<a id="eg{now}" href="{href}" download="{html_lib.escape(zip_name)}">Tải {html_lib.escape(zip_name)}</a>
-<script>setTimeout(function () {{
-  var a = document.getElementById("eg{now}");
-  if (!a || Date.now() - {now} > 12 * 3600e3) return;
-  try {{ if (localStorage.getItem("eg{now}")) return; localStorage.setItem("eg{now}", "1"); }} catch (e) {{}}
-  a.click();
-}}, 2000);</script>'''))
-        return z
-    except Exception as e:  # tải về chỉ là tiện ích, không được làm hỏng nhiều giờ huấn luyện
-        print("Không tự tải được", zip_name, "->", repr(e), "- lấy file ở panel Output.")
-        return None
-
-
-def hms(sec: float) -> str:
-    sec = int(max(0, sec))
-    return f"{sec // 3600}g{sec % 3600 // 60:02d}p" if sec >= 3600 else f"{sec // 60}p{sec % 60:02d}s"
-
-
-class TrainProgress:
-    """Bảng tiến độ của cả danh sách mô hình, cập nhật tại chỗ qua callback của Ultralytics."""
-
-    def __init__(self, names: list[str]):
-        self.rows = {n: {"state": "chờ", "frac": 0.0, "note": ""} for n in names}
-        self.log = OUT / "tien_do.txt"
-        self.handle = display(HTML(self.render()), display_id=True)
-        self.last = 0.0
-
-    def render(self) -> str:
-        done = sum(r["frac"] for r in self.rows.values()) / max(len(self.rows), 1)
-        cell = "padding:4px 10px;text-align:left"
-        out = [f"<b>Tiến độ chung: {done:.0%}</b> ({sum(r['state'] == 'xong' for r in self.rows.values())}/{len(self.rows)} mô hình xong)",
-               "<table>"]
-        for n, r in self.rows.items():
-            bar = (f'<div style="width:220px;height:12px;background:#8884;border-radius:6px"><div style="width:{r["frac"]:.1%};'
-                   'height:12px;background:#2e7d32;border-radius:6px"></div></div>')
-            out.append(f'<tr><td style="{cell}">{html_lib.escape(n)}</td><td style="{cell}">{html_lib.escape(r["state"])}</td>'
-                       f'<td style="{cell}">{bar}</td><td style="{cell}">{r["frac"]:.0%}</td>'
-                       f'<td style="{cell}">{html_lib.escape(r["note"])}</td></tr>')
-        return "".join(out) + "</table>"
-
-    def set(self, name: str, force: bool = True, **kw) -> None:
-        self.rows[name].update(kw)
-        if self.handle and (force or time.time() - self.last > 2):   # không vẽ lại ở mọi lô, làm chậm trình duyệt
-            self.last = time.time()
-            self.handle.update(HTML(self.render()))
-
-    def say(self, line: str) -> None:
-        print(line, flush=True)
-        with open(self.log, "a", encoding="utf-8") as f:
-            f.write(time.strftime("%H:%M:%S ") + line + "\n")
+class TrainProgress(ProgressTable):
+    """Bảng tiến độ của cả danh sách mô hình, cập nhật qua callback của Ultralytics."""
 
     def attach(self, model, name: str) -> None:
         st = {"t0": time.time(), "batch": 0, "epoch": -1, "best": 0.0}
@@ -869,12 +793,13 @@ def train_candidate(base: str, size: int) -> dict:
                  note=f"hết {hms(time.time() - t0)} · AP50 điện thoại {ap.get('cell phone', 0):.3f}")
     progress.say(f"[{name}] XONG | AP50 " + ", ".join(f"{k} {v:.3f}" for k, v in ap.items()))
     # giữ đúng cấu trúc yolo_candidates/<mã>/ để đưa gói này lên làm dataset là chạy tiếp được
-    download_to_pc([CAND_DIR / f"{name}.{e}" for e in ("pt", "onnx", "json")], f"{name}_{DATA_SIG}.zip")
+    download_to_pc([CAND_DIR / f"{name}.{e}" for e in ("pt", "onnx", "json")], f"{name}_{DATA_SIG}.zip",
+                   OUT, AUTO_DOWNLOAD)
     return out
 
 
 cands = {}
-progress = TrainProgress([cand_name(b, z) for b, z in CANDIDATES])
+progress = TrainProgress([cand_name(b, z) for b, z in CANDIDATES], OUT / "tien_do.txt", "mô hình")
 for base, size in CANDIDATES:
     try:
         c = train_candidate(base, size)
@@ -1029,7 +954,7 @@ else:
         print("   Mô hình này dùng khung", cands[winner]["size"], "px: server tự báo cho máy thí sinh; ở notebook 09 đặt WIDTH bằng số đó.")
     print("   Thay mô hình xong thì chạy lại notebook 03, vì điểm vật thể đã đổi.")
     download_to_pc([OUT / f"{stem}.onnx", OUT / f"{stem}.pt", OUT / "results_yolo.csv", OUT / "results_yolo_webcam.csv"],
-                   "proctor_yolo_ket_qua.zip")
+                   "proctor_yolo_ket_qua.zip", OUT, AUTO_DOWNLOAD)
 if ON_KAGGLE:
     print("\nKaggle: bấm Save Version NGAY, nếu không mọi file trên mất cùng phiên.")
     print("Muốn dùng ở phiên khác thì tải các file này lên thành một Kaggle Dataset rồi Add Input.")
