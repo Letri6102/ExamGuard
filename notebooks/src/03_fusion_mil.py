@@ -33,7 +33,7 @@
 #
 # | | Kaggle | Colab |
 # |---|---|---|
-# | OEP | **mount sẵn read-only**, không tải 12 GB, không cần khóa API — chỉ cần *+ Add Input* bộ `raajanwankhade/oep-dataset` | tải từ Kaggle một lần rồi lưu lên Drive |
+# | OEP | notebook **tự lấy** bằng `kagglehub` (gắn vào Input, không cần khóa API). Tự *+ Add Input* bộ `raajanwankhade/oep-dataset` cũng được | tải từ Kaggle một lần rồi lưu lên Drive |
 # | File ra | `/kaggle/working/` — **nhớ Save Version**, thư mục này bị xoá khi phiên kết thúc | `MyDrive/examguard/` |
 # | Phải bật trước | *Settings → Accelerator → GPU* **và *Internet → On*** (pip + tải BlazeFace) | runtime GPU |
 # | `proctor_yolo.onnx` | *+ Add Input → Upload* thành một dataset (để Private) | đặt trong `MyDrive/examguard/` |
@@ -45,7 +45,7 @@
 
 # %%
 !pip -q install -U kaggle  # bản mới mới đọc được API token dạng KGAT_...
-!pip -q install mediapipe silero-vad onnx onnxruntime opencv-python-headless pyarrow
+!pip -q install kagglehub mediapipe silero-vad onnx onnxruntime opencv-python-headless pyarrow
 
 # %%
 import hashlib
@@ -146,9 +146,8 @@ print("Thiết bị:", DEV, "| đầu vào mô hình:", DIM, "chiều")
 # %% [markdown]
 # ## 1. OEP: tải từ Kaggle một lần, lưu trên Google Drive
 #
-# **Trên Kaggle thì bỏ qua toàn bộ phần này** — bấm *+ Add Input*, tìm `raajanwankhade/oep-dataset`, Add. Bộ dữ liệu
-# mount sẵn read-only ở `/kaggle/input/oep-dataset`, không tải 12 GB, không cần khóa API. Ô dưới tự nhận ra và nhảy
-# thẳng tới bước đếm người. (Bản trên Kaggle là **bản đăng lại của người thứ ba, License: Unknown**; bản chính thức ở
+# **Trên Kaggle không phải làm gì:** ô dưới dùng bộ đã Add Input nếu có, chưa có thì tự lấy bằng `kagglehub` (cần
+# Internet: On, không cần khóa API). Nếu tự lấy không được thì bấm *+ Add Input*, tìm `raajanwankhade/oep-dataset`, Add. (Bản trên Kaggle là **bản đăng lại của người thứ ba, License: Unknown**; bản chính thức ở
 # `cvlab.cse.msu.edu/oep-dataset.html` và phải trích dẫn Atoum et al. khi viết bài.)
 #
 # Phần dưới đây dành cho **Colab**:
@@ -176,14 +175,29 @@ DRIVE_OEP = DRIVE_DATA / "oep"
 DRIVE_OK = str(OUT).startswith("/content/drive")
 OEP_DIR = DATA / "oep"
 
-if ON_KAGGLE and USE_OEP:   # bộ dữ liệu đã mount sẵn: tìm thư mục chứa gt.txt thay vì tải về
-    hit = next(iter(sorted(Path("/kaggle/input").rglob("gt.txt"))), None)
+OEP_DATASET = "raajanwankhade/oep-dataset"
+
+
+def first_gt(root) -> Path | None:
+    return next(iter(sorted(Path(root).rglob("gt.txt"))), None)
+
+
+if ON_KAGGLE and USE_OEP:   # đã Add Input thì dùng luôn; chưa thì nhờ kagglehub gắn vào, không phải tải qua khóa API
+    hit = first_gt("/kaggle/input")
+    if hit is None:
+        print("Chưa Add Input bộ OEP, đang lấy bằng kagglehub (~12 GB, có thể mất vài phút)...")
+        try:
+            import kagglehub
+
+            hit = first_gt(kagglehub.dataset_download(OEP_DATASET))
+        except Exception as e:
+            print("kagglehub không lấy được:", repr(e))
     if hit is None:
         raise SystemExit(
-            "DỪNG: chưa Add Input bộ OEP. Panel bên phải -> '+ Add Input' -> ô tìm kiếm gõ 'oep-dataset'"
+            "DỪNG: không có bộ OEP. Panel bên phải -> '+ Add Input' -> ô tìm kiếm gõ 'oep-dataset'"
             " -> chọn 'raajanwankhade/oep-dataset' -> Add. Rồi chạy lại ô này.")
     OEP_DIR = hit.parent.parent     # .../<bộ dữ liệu>/subjectN/gt.txt -> .../<bộ dữ liệu>
-    print("OEP mount sẵn ở:", OEP_DIR)
+    print("OEP ở:", OEP_DIR)
 
 
 def _keep(name: str) -> bool:
@@ -250,7 +264,7 @@ if USE_OEP and not any(OEP_DIR.rglob("gt.txt")):
         zpath = DATA / "oep-dataset.zip"
         if not zpath.exists():
             print("Tải OEP từ Kaggle (~12 GB, khoảng 5–15 phút)...")
-            os.system(f"kaggle datasets download -d raajanwankhade/oep-dataset -p {DATA} -q")
+            os.system(f"kaggle datasets download -d {OEP_DATASET} -p {DATA} -q")
         if zpath.exists():
             with zipfile.ZipFile(zpath) as z:
                 members = [m for m in z.namelist() if not m.endswith("/") and _keep(m)]
